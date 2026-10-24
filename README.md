@@ -69,7 +69,7 @@ pi update git:github.com/whitejoce/pi-extensions
 - `/summary` 无参数时保存最近一次助手文本回复；带参数时调用当前模型生成文档。已有会话名时直接复用；未命名时先调用模型生成标题，保存成功后设置会话名。文件保存在当前工作目录，使用 `-vN.md` 避免覆盖。
 - `/anim` 无参数时选择样式，带参数时直接设置；压缩动画会自动显示。
 - `/n` 带名字时直接设置，单独执行时调用当前模型生成名称。
-- `/websearch` 按配置直接调用 DeepSeek Search API 或 AnySearch；模型也可以使用 `web_search` / `web_fetch` 工具。
+- `/websearch` 按配置直接调用 DeepSeek Search API 或 AnySearch；模型也可以使用 `web_search` / `web_fetch` 工具。渠道与密钥暂由用户手工配置，修改后 `/reload` 或重启；本次不包含统一供应商设置 UI、邮箱注册或热切换。异常渠道/地址配置不影响状态命令加载，修正后重载即可。
 - `/plugins` 在一张表中编辑 Global 默认与 Project 覆盖，Ctrl+R 恢复继承，Ctrl+S 保存两列并关闭界面、重载资源。工具启用由 Pi 原生处理，详见 [扩展管理](docs/extensions.md#plugin-manager)。
 - `/skill:pi-upgrade-review` 读取本地升级记录、核对当前扩展与公开 API，并运行适用的现有离线检查；报告默认归档到实际 Pi agent 目录的 `docs/pi-upgrade-reviews/`，与包代码分开。
 

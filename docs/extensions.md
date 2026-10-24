@@ -123,22 +123,22 @@ anysearch_api_key=填写你自己的AnySearch密钥
 anysearch_base_url=https://api.anysearch.com
 ```
 
-- 不配置 `provider` 等同于 `provider=auto`；两个渠道都有凭据时始终优先 DeepSeek。空白密钥不算已配置。显式 `provider=deepseek` 或 `provider=anysearch` 可以固定渠道；缺少该渠道密钥时直接报错，不偷偷换渠道。未知渠道会报告配置错误。
+- 不配置 `provider` 等同于 `provider=auto`；两个渠道都有凭据时始终优先 DeepSeek。空白密钥不算已配置。显式 `provider=deepseek` 或 `provider=anysearch` 可以固定渠道；缺少该渠道密钥时直接报错，不偷偷换渠道。未知渠道或无效服务地址不会阻止扩展加载；`/websearch status` 保留并显示配置错误，搜索/提取请求被拒绝，不会静默选择其他服务。修正个人配置后执行 `/reload` 或重启。
 - 自动选择只在创建或重载客户端时根据凭据进行，不会在 DeepSeek 请求失败、额度不足或密钥无效时把查询发送给 AnySearch；如需切换，使用者明确修改渠道。`/websearch status` 显示模式、实际渠道及选择原因。
 - AnySearch 使用独立的密钥和地址字段，不读取 `api_key`、`base_url` 或 Pi 的 DeepSeek 凭据，避免跨服务发送密钥；本适配要求配置密钥，不自动注册账号或回退匿名模式。
 - 搜索调用 `POST /v1/search`，把 `count` 映射到 `max_results`（1–10）；网页正文调用 `POST /v1/extract`。处理官方 `code/data` 响应封装，摘要缺失时使用截断的 `content`。首版仅提供通用搜索，不暴露垂直领域参数。
 - AnySearch 不提供 DeepSeek 的相关度和权威评分，对应结构化字段为 `null`，界面显示 `N/A`，不伪造评分。此字段变化只影响 AnySearch 渠道；DeepSeek 结果仍为数字。
 - AnySearch 的非缓存请求显示 `cost unknown`，不产生虚构的 CNY 服务费用记录；这不代表免费，以服务商账户为准。缓存命中不再发出网络请求。当前进程的默认 300 次本地限额统计成功非空请求，不代表服务端余额或精确计费次数。
-- 所有 AnySearch 错误响应均不显示原文，防止额度耗尽响应携带生成的账号或密钥；失败只显示 HTTP 状态等安全诊断。请求禁止自动跟随重定向，防止凭据被转发。
+- 所有 AnySearch 错误响应均不显示原文，防止额度耗尽响应携带生成的账号或密钥；失败只显示 HTTP 状态等安全诊断，错误对象仅保留经过 UUID 格式校验的 `request_id`（响应正文或 `x-request-id`）。HTTP、业务和响应结构错误均记录到最近错误，正常解析后才清除。请求禁止自动跟随重定向，防止凭据被转发。
 - 修改配置后执行 `/reload` 或重启 Pi；`/websearch status` 显示当前渠道。不要在 issue、日志或版本库中附上个人配置文件。
 
 渠道内部使用独立适配器，共享缓存、限额与 HTTP 生命周期；新增渠道无需继续在客户端堆叠条件分支。开发边界及接入步骤见 [Provider 适配器架构](search-providers.md)。目前仅实现 DeepSeek 与 AnySearch，不接受尚未实现的 Tavily、Exa 配置值。
 
-### AnySearch 邮箱获取密钥
+### 手工配置与本次范围
 
-官方 [AnySearch Skill README](https://github.com/anysearch-ai/anysearch-skill#register-for-an-api-key-recommended) 提供邮箱注册取钥流程：向 `https://api.anysearch.com/v1/auth/email/register` 发送 `{"email":"真实可接收邮件的邮箱"}`，成功时从 `data.api_key.key` 获取一次性明文密钥。该流程是注册新账号，不是凭任意邮箱登录已有账号；`email_already_registered` 时应前往返回的登录地址自行登录，不重复注册。
+在 [AnySearch 控制台](https://anysearch.com/console/api-keys) 自行获取密钥，再写入个人配置的 `anysearch_api_key`；地址字段使用 `anysearch_base_url`，默认 `https://api.anysearch.com`。不要将 AnySearch 密钥填入 DeepSeek 的通用 `api_key` 字段，以免发送给错误服务。
 
-这是向第三方发送邮箱并创建账号的操作，必须由用户明确同意。本扩展不会在搜索或启动时擅自注册、登录或自动保存新密钥。可在官方控制台 https://anysearch.com/console/api-keys 获取密钥，再安全写入个人配置的 `anysearch_api_key`。邮箱已注册、注册失败或额度不足不会触发批量注册或自动换号。获取密钥的门槛与每次调用费用是两回事，具体成本以官方套餐及账户额度为准。
+本次仅接入搜索与提取及内部适配器，不提供统一供应商设置 UI、`setup`/`provider` 配置子命令、邮箱注册、配置写入或热切换。配置修改后执行 `/reload` 或重启；扩展不会自动创建账号、处理匿名 402 凭据或换号。
 
 官方接口文档：[Search](https://anysearch.com/docs/api-endpoints/v1-search)、[Extract](https://anysearch.com/docs/api-endpoints/v1-extract)。
 

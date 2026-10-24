@@ -105,13 +105,14 @@ export interface ClientOptions {
 }
 
 export class SearchClient {
-  readonly provider: string;
-  readonly providerMode: ProviderMode;
-  readonly selectionReason: string;
-  readonly baseUrl: string;
-  private readonly apiKey: string;
-  private readonly adapter: SearchAdapter;
-  private readonly transport: JsonTransport;
+  readonly provider: string = "unavailable";
+  readonly providerMode: ProviderMode | "invalid" = "invalid";
+  readonly selectionReason: string = "invalid search configuration; no provider selected";
+  readonly baseUrl: string = "";
+  private readonly apiKey: string = "";
+  private readonly adapter?: SearchAdapter;
+  private readonly transport?: JsonTransport;
+  private readonly configurationError?: ApiError;
   private readonly now: () => number;
   /** Where the active key came from: "file" | "auth.json". */
   readonly credentialSource: "file" | "auth.json" | undefined;
@@ -129,23 +130,36 @@ export class SearchClient {
     let config: Record<string, string>;
     try { config = (opts.readEnvFile ?? readConfigEnvFile)(); }
     catch { config = {}; }
-    const mode = opts.provider ?? config.provider ?? "auto";
-    const selection = selectProvider(mode, config, opts.readCredential, opts.apiKey, opts.adapters);
-    this.providerMode = mode as ProviderMode;
-    this.selectionReason = selection.reason;
-    this.adapter = selection.adapter;
-    this.provider = this.adapter.id;
-    const env = selection.credentials;
-    this.baseUrl = (opts.baseUrl ?? env.baseUrl ?? this.adapter.defaultBaseUrl).replace(/\/+$/, "");
-    const endpoint = validateUrl(this.baseUrl);
-    if (this.adapter.requireHttps && endpoint.protocol !== "https:") throw new ApiError(400, `${this.adapter.label} requires an HTTPS base_url`);
-    this.apiKey = opts.apiKey ?? env.apiKey ?? "";
-    this.credentialSource = env.source === "file" || env.source === "auth.json" ? env.source : undefined;
     this.dailyLimit = opts.dailyLimit ?? resolveDailyLimit();
-    this.transport = new JsonTransport(this.adapter, this.baseUrl, opts.fetchImpl ?? fetch, () => { this.retries++; });
     this.now = opts.now ?? Date.now;
     this.cache = new SearchCache(CACHE_TTL_MS, CACHE_MAX_ENTRIES, this.now);
     this.pages = new TtlCache(CACHE_TTL_MS, CACHE_MAX_ENTRIES, this.now);
+    const mode = opts.provider ?? config.provider ?? "auto";
+    try {
+      const selection = selectProvider(mode, config, opts.readCredential, opts.apiKey, opts.adapters);
+      const adapter = selection.adapter;
+      const env = selection.credentials;
+      const baseUrl = (opts.baseUrl ?? env.baseUrl ?? adapter.defaultBaseUrl).replace(/\/+$/, "");
+      // Never include a malformed address (which may contain a secret) in diagnostics.
+      let endpoint: URL;
+      try { endpoint = validateUrl(baseUrl); }
+      catch { throw new ApiError(400, "Invalid search base_url: use an http/https URL without embedded credentials"); }
+      if (adapter.requireHttps && endpoint.protocol !== "https:") throw new ApiError(400, `${adapter.label} requires an HTTPS base_url`);
+      this.providerMode = mode as ProviderMode;
+      this.selectionReason = selection.reason;
+      this.adapter = adapter;
+      this.provider = adapter.id;
+      this.baseUrl = baseUrl;
+      this.apiKey = opts.apiKey ?? env.apiKey ?? "";
+      this.credentialSource = env.source === "file" || env.source === "auth.json" ? env.source : undefined;
+      this.transport = new JsonTransport(adapter, baseUrl, opts.fetchImpl ?? fetch, () => { this.retries++; });
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+      this.configurationError = new ApiError(error.status,
+        `${error.message}. Check config/pi-extensions/.env.web-search, then /reload or restart Pi; no fallback request was sent.`);
+      this.lastError = this.configurationError.message;
+      return;
+    }
     if (!this.apiKey) {
       this.lastError = mode === "auto"
         ? "no search API key: configure a search provider in config/pi-extensions/.env.web-search"
@@ -157,7 +171,7 @@ export class SearchClient {
 
   stats(): ClientStats {
     const today = this.today();
-    const unknownPrice = this.adapter.priceCny.search === null || (!!this.adapter.fetch && this.adapter.priceCny.fetch === null);
+    const unknownPrice = !this.adapter || this.adapter.priceCny.search === null || (!!this.adapter.fetch && this.adapter.priceCny.fetch === null);
     return { billed: this.billed, estimatedCostCny: unknownPrice ? null : this.knownCostCny, cacheHits: this.cacheHits, retries: this.retries, lastError: this.lastError,
       dailyLimit: this.dailyLimit, dailyBilled: today.billed, dailyPending: today.pending, day: today.day };
   }
@@ -174,7 +188,7 @@ export class SearchClient {
 
   private charge(kind: ServiceCharge["kind"]): void {
     this.billed++;
-    const price = this.adapter.priceCny[kind];
+    const price = this.adapter!.priceCny[kind];
     if (price !== null) {
       this.knownCostCny += price;
       const charge = { id: randomUUID(), kind, amountCny: price };
@@ -191,6 +205,7 @@ export class SearchClient {
 
   /** Reserve before dispatch so parallel misses cannot all pass the final slot. */
   private reserve(): (charged: boolean) => void {
+    if (this.configurationError) throw this.configurationError;
     if (!this.apiKey) throw new ApiError(401, `web-search is not configured: ${this.lastError}`);
     const bucket = this.today();
     if (this.dailyLimit > 0 && bucket.billed + bucket.pending >= this.dailyLimit) throw new LimitError(this.dailyLimit);
@@ -203,11 +218,13 @@ export class SearchClient {
       if (charged) bucket.billed++;
     };
   }
-  private async request(request: ProviderRequest, signal?: AbortSignal): Promise<unknown> {
+  private async request<T>(request: ProviderRequest, parse: (value: unknown) => T, signal?: AbortSignal): Promise<T> {
     try {
-      const value = await this.transport.request(request, signal);
+      const value = await this.transport!.request(request, signal);
+      signal?.throwIfAborted();
+      const parsed = parse(value);
       this.lastError = null;
-      return value;
+      return parsed;
     } catch (error) {
       signal?.throwIfAborted();
       if (error instanceof ApiError) this.lastError = error.message;
@@ -228,10 +245,10 @@ export class SearchClient {
     const settle = this.reserve();
     try {
       const t0 = this.now();
-      const body = await this.request(this.adapter.search.request(query, count, this.apiKey), signal);
+      const adapter = this.adapter!;
+      const results = await this.request(adapter.search.request(query, count, this.apiKey), adapter.search.parse, signal);
       signal?.throwIfAborted();
-      const results = this.adapter.search.parse(body);
-      const price = this.adapter.priceCny.search;
+      const price = adapter.priceCny.search;
       const details: SearchDetails = {
         query,
         count,
@@ -252,16 +269,16 @@ export class SearchClient {
 
   async fetchPage(url: string, signal?: AbortSignal): Promise<FetchResult & { costCny: number | null }> {
     signal?.throwIfAborted();
+    if (this.configurationError) throw this.configurationError;
     validateUrl(url);
-    const fetchAdapter = this.adapter.fetch;
-    if (!fetchAdapter) throw new ApiError(501, `${this.adapter.label} does not support page extraction`);
+    const fetchAdapter = this.adapter!.fetch;
+    if (!fetchAdapter) throw new ApiError(501, `${this.adapter!.label} does not support page extraction`);
     const cache = this.pages;
     const hit = cache.get(url);
     if (hit) { this.cacheHits++; return { ...hit, costCny: 0 }; }
     const settle = this.reserve();
     try {
-      const value = await this.request(fetchAdapter.request(url, this.apiKey), signal);
-      const body = fetchAdapter.parse(value);
+      const body = await this.request(fetchAdapter.request(url, this.apiKey), fetchAdapter.parse, signal);
       signal?.throwIfAborted();
       const billable = body.content.trim().length > 0;
       if (billable) {
@@ -269,7 +286,7 @@ export class SearchClient {
         this.charge("fetch");
         cache.set(url, body);
       }
-      const price = this.adapter.priceCny.fetch;
+      const price = this.adapter!.priceCny.fetch;
       return { ...body, costCny: price === null ? null : billable ? price : 0 };
     } finally { settle(false); }
   }

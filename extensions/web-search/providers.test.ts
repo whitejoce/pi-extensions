@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { SearchClient, resolveCredentials } from "./client.js";
-import { anySearchResults, anyFetchResult } from "./providers/anysearch.js";
+import { anysearch, anySearchResults, anyFetchResult } from "./providers/anysearch.js";
+import { ApiError } from "./response.js";
 import { buildSearchLines, buildFetchLines, searchContent } from "./render.js";
 
 const config = () => ({ provider: "anysearch", anysearch_api_key: "test-any-key", api_key: "test-deep-key" });
@@ -72,9 +73,9 @@ assert.equal(client.stats().dailyPending, 0);
 
 const missing = new SearchClient({ readEnvFile: () => ({ provider: "anysearch", api_key: "deep-key" }), fetchImpl });
 await assert.rejects(missing.search("test"), /no AnySearch API key/);
-assert.throws(() => new SearchClient({ readEnvFile: () => ({ provider: "typo" }) }), /provider/);
-assert.throws(() => new SearchClient({ provider: "anysearch", baseUrl: "http://example.com" }), /HTTPS/);
-assert.throws(() => new SearchClient({ provider: "anysearch", baseUrl: "https://user:secret@example.com" }), /embedded credentials/);
+assert.match(choose({ provider: "typo" }).stats().lastError!, /provider/);
+assert.match(choose({ provider: "anysearch", anysearch_base_url: "http://example.com" }).stats().lastError!, /HTTPS/);
+assert.match(choose({ provider: "anysearch", anysearch_base_url: "https://user:secret@example.com" }).stats().lastError!, /embedded credentials/);
 await assert.rejects(client.search("invalid", 11), /integer from 1 to 10/);
 
 for (const status of [401, 402, 403, 429, 502]) {
@@ -86,6 +87,35 @@ for (const status of [401, 402, 403, 429, 502]) {
 }
 const businessError = new SearchClient({ readEnvFile: config, fetchImpl: async () => Response.json({ code: -1, message: "SENSITIVE", data: {} }) });
 await assert.rejects(businessError.search("fail"), /Invalid AnySearch success response/);
+assert.match(businessError.stats().lastError!, /Invalid AnySearch success response/);
+assert.ok(!businessError.stats().lastError!.includes("SENSITIVE"));
+
+// Documented JSON request_id is preserved, but the sensitive message is never exposed.
+const requestId = "5a3f8c27-1e64-4b90-a752-6d9e2f41c083";
+const httpError = anysearch.httpError(402, JSON.stringify({ code: -1, request_id: requestId,
+  message: "username=SENSITIVE password=SENSITIVE api_key=SENSITIVE" }), new Headers());
+assert.equal(httpError.requestId, requestId);
+assert.ok(!httpError.message.includes("SENSITIVE"));
+assert.equal(anysearch.httpError(402, '{"request_id":"SENSITIVE"}', new Headers()).requestId, undefined);
+assert.equal(anysearch.httpError(401, "not JSON", new Headers({ "x-request-id": requestId })).requestId, requestId);
+assert.throws(() => anySearchResults({ code: -1, message: "SENSITIVE", request_id: requestId }),
+  error => error instanceof ApiError && error.requestId === requestId && !error.message.includes("SENSITIVE"));
+
+// A successful HTTP/JSON response must not erase errors until provider parsing succeeds.
+let responseBody: unknown = { code: 0, data: { results: [{ title: "valid", url: "https://example.com" }] } };
+const diagnostic = new SearchClient({ readEnvFile: config, fetchImpl: async () => Response.json(responseBody) });
+await diagnostic.search("valid");
+responseBody = { code: 0, data: { results: "invalid" } };
+await assert.rejects(diagnostic.search("bad schema"), /Invalid AnySearch results/);
+assert.match(diagnostic.stats().lastError!, /Invalid AnySearch results/);
+responseBody = { code: 0, data: { title: "missing content" } };
+await assert.rejects(diagnostic.fetchPage("https://example.com/bad"), /Invalid web-fetch/);
+assert.match(diagnostic.stats().lastError!, /Invalid web-fetch/);
+assert.equal(diagnostic.stats().dailyPending, 0);
+assert.equal(diagnostic.stats().dailyBilled, 1);
+responseBody = { code: 0, data: { title: "valid", content: "page" } };
+await diagnostic.fetchPage("https://example.com/good");
+assert.equal(diagnostic.stats().lastError, null);
 const empty = new SearchClient({ readEnvFile: config, fetchImpl: async () => Response.json({ code: 0, data: { results: [] } }) });
 assert.deepEqual((await empty.search("empty")).results, []);
 assert.equal(empty.stats().billed, 0);

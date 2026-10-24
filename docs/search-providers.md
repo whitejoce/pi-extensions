@@ -3,7 +3,9 @@
 The web-search extension exposes one stable tool/command surface. Providers are
 internal adapters, not separate Pi extensions or dynamically loaded plugins.
 Only DeepSeek and AnySearch are implemented. Tavily and Exa are potential future
-adapters, not supported configuration values.
+adapters, not supported configuration values. Configuration remains manual and
+read-only at loading; changes require `/reload` or restart. A unified provider UI,
+registration, configuration writes and hot switching are outside this change.
 
 ## Boundaries
 
@@ -35,6 +37,12 @@ can contain credentials. Transport enforces relative paths and refuses redirects
 - Explicit provider selection never falls back. Auto is credential discovery at
   construction/reload, not service failover on authentication, quota or network
   errors. Do not send the same query to another service without an explicit policy.
+- Invalid provider/base URL configuration keeps the extension and status command
+  available with a sanitized repair message, but blocks both search and extraction.
+  It must never silently select a different provider. Record HTTP, business and
+  parser failures in lastError; clear it only after successful provider parsing.
+- AnySearch error bodies may contain credentials. Preserve only a UUID-validated
+  request_id from the JSON envelope or response header, never raw messages.
 - Page extraction is optional. A search-only adapter returns a clear unsupported
   error from `web_fetch` before issuing HTTP requests or reserving quota. There is
   no implicit cross-provider extraction fallback.

@@ -8,8 +8,12 @@ import { anysearch } from "./providers/anysearch.js";
 
 assert.deepEqual(orderedProviders().map(adapter => adapter.id), ["deepseek", "anysearch"]);
 for (const [id, adapter] of Object.entries(providers)) assert.equal(id, adapter.id);
-assert.throws(() => new SearchClient({ readEnvFile: () => ({ provider: "exa" }) }), /provider/);
-assert.throws(() => new SearchClient({ readEnvFile: () => ({ provider: "toString" }) }), /provider/);
+for (const provider of ["exa", "toString"]) {
+  const invalid = new SearchClient({ readEnvFile: () => ({ provider }), readCredential: () => undefined });
+  assert.equal(invalid.provider, "unavailable");
+  assert.match(invalid.stats().lastError!, /provider/);
+  await assert.rejects(invalid.search("blocked"), /provider/);
+}
 
 // An offline third provider proves the coordinator does not depend on either wire protocol.
 const fixture: SearchAdapter = {

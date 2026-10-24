@@ -5,10 +5,14 @@ import type { FetchResult, SearchResult } from "../types.js";
 const object = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
 
+function safeRequestId(value: unknown): string | undefined {
+  return typeof value === "string" && /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i.test(value) ? value : undefined;
+}
+
 function anyData(value: unknown): Record<string, unknown> {
   if (!object(value) || value.code !== 0 || !object(value.data)) {
     // Even HTTP 200 business errors may contain generated credentials.
-    throw new ApiError(502, "Invalid AnySearch success response");
+    throw new ApiError(502, "Invalid AnySearch success response", object(value) ? safeRequestId(value.request_id) : undefined);
   }
   return value.data;
 }
@@ -52,9 +56,12 @@ export const anysearch = {
     request: (url, key) => ({ path: "/v1/extract", method: "POST", headers: headers(key), body: { url } }),
     parse: anyFetchResult,
   },
-  httpError(status, _text, responseHeaders) {
-    const id = responseHeaders.get("x-request-id");
-    const requestId = id && /^[a-f\d-]{36}$/i.test(id) ? id : undefined;
+  httpError(status, text, responseHeaders) {
+    let requestId = safeRequestId(responseHeaders.get("x-request-id"));
+    try {
+      const body: unknown = JSON.parse(text);
+      if (object(body)) requestId = safeRequestId(body.request_id) ?? requestId;
+    } catch { /* Never expose raw errors: 402 responses may contain credentials. */ }
     return new ApiError(status, `AnySearch request failed (HTTP ${status})`, requestId);
   },
   networkError: () => new ApiError(504, "AnySearch network request failed"),
