@@ -205,7 +205,8 @@ export async function overlayDecision(
           if (settled) complete("cancelled");
           return component;
         },
-        { overlay: true, overlayOptions: { anchor: "bottom-center", width: "100%", margin: { bottom: 1 } } },
+        { overlay: true, overlayOptions: { anchor: "bottom-center", width: "100%", margin: { bottom: 1 } },
+          blocked: { kind: "permission", message: "等待授权确认" } },
       ),
     ).then(finish, () => finish(signal?.aborted ? "cancelled" : "unavailable"));
   });

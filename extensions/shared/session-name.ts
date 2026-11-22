@@ -138,3 +138,4 @@ export async function generateSessionName(
 	if (!name) throw new Error("模型没有返回可用的名字");
 	return name;
 }
+

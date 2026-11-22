@@ -1,6 +1,6 @@
 import {
   createEditToolDefinition, createReadToolDefinition, createWriteToolDefinition,
-  detectSupportedImageMimeTypeFromFile, generateDiffString, generateUnifiedPatch,
+  detectSupportedImageMimeTypeFromFile, generateUnifiedPatch,
   withFileMutationQueue,
   type EditToolInput, type ReadOperations, type ReadToolInput, type WriteOperations,
   type TruncationResult,
@@ -9,7 +9,7 @@ import { FileAccess, encodeUtf8, resolveToolPath, uncertainWrite, type FileSnaps
 import { planEdits } from "./matcher.js";
 import { ObservationStore, type LineRange, type ObservationToken } from "./observations.js";
 import { applyTransforms, TRANSFORMS, type WriteTransform } from "./transforms.js";
-import { renderEditCall } from "./render.js";
+import { generateDisplayDiff, normalizedEditResult, renderEditCall } from "./render.js";
 
 export interface EnhancedToolOptions {
   store?: ObservationStore;
@@ -81,6 +81,12 @@ export function createEnhancedTools(cwd: string, options: EnhancedToolOptions = 
       const delegate = createReadToolDefinition(ctx?.cwd ?? cwd, { operations });
       const result = await delegate.execute(id, input, signal, onUpdate, ctx);
       active(epoch, signal);
+      if (result.details?.truncation?.firstLineExceedsLimit) {
+        const text = result.content.filter(part => part.type === "text").map(part => part.text).join("\n");
+        const notice = text.split(" Use bash:")[0].replace(/\]$/, "") +
+          "]\nThis line was not displayed and grants no edit/write permission. Use PowerShell with explicit UTF-8 decoding to inspect bounded substrings; shell reads do not grant edit permission. Report this read limit if a guarded edit is required.";
+        return { ...result, content: [{ type: "text" as const, text: notice }], structuredContent: notice };
+      }
       if (!result.isError && !image && captured && !result.content.some(item => item.type === "image")) {
         const coverage = readCoverage(captured.snapshot.text, input, result.details?.truncation);
         if (coverage) store.recordRead(captured.token, captured.snapshot.hash, coverage.total, coverage.range);
@@ -102,6 +108,7 @@ export function createEnhancedTools(cwd: string, options: EnhancedToolOptions = 
     ],
     renderShell: "default",
     renderCall: renderEditCall,
+    renderResult: normalizedEditResult(nativeEdit.renderResult),
     async execute(_id, input: EditToolInput, signal, _onUpdate, ctx) {
       const epoch = store.epoch;
       active(epoch, signal);
@@ -122,12 +129,13 @@ export function createEnhancedTools(cwd: string, options: EnhancedToolOptions = 
         try {
           const after = await files.commit(path, before, intended, () => active(epoch, signal));
           committed = true;
-          const diff = generateDiffString(before.text, after.text);
+          const diff = generateDisplayDiff(before.text, after.text);
           const patch = generateUnifiedPatch(input.path, before.text, after.text);
           active(epoch, signal);
           store.recordMutation(epoch, after.key, after.hash, observed.full);
           return {
             content: [{ type: "text" as const, text: "Successfully replaced " + input.edits.length + " block(s) in " + input.path + "." +
+              (diff.firstChangedLine !== undefined ? ` First changed line: ${diff.firstChangedLine}.` : "") +
               (plan.usedWhitespaceMatch ? " Matched using line-ending/trailing-whitespace tolerance." : "") }],
             details: { diff: diff.diff, patch, firstChangedLine: diff.firstChangedLine },
           };
@@ -159,7 +167,8 @@ export function createEnhancedTools(cwd: string, options: EnhancedToolOptions = 
           active(epoch, signal);
           const before = await files.snapshot(path);
           active(epoch, signal);
-          if (before) store.require(before.key, before.hash, input.path, true);
+          if (before) store.require(before.key, before.hash, input.path, true,
+            before.text === "" ? 0 : before.text.split("\n").length - (before.text.endsWith("\n") ? 1 : 0));
           const bytes = encodeUtf8(applyTransforms(path, content, transforms));
           touchedKey = before?.key ?? await files.newKey(path);
           active(epoch, signal);

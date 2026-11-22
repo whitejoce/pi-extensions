@@ -7,6 +7,7 @@ import { basename, join } from "node:path";
 import { finished } from "node:stream/promises";
 import { resolvePowerShell7 } from "./powershell.js";
 import { ProcessExecutionError, type ExecutionState } from "./execution.js";
+import { ScriptOutput } from "./output.js";
 
 const MEMORY_TAIL_CHARS = 256 * 1024;
 const STREAM_VIEW_CHARS = 4000;
@@ -45,6 +46,8 @@ export interface ExecOutcome {
   tailDropped: boolean;
   logPath?: string;
   logWarning?: string;
+  displayOutput?: string;
+  displayTailDropped?: boolean;
 }
 
 /** Independent UTF-8 decoders, bounded memory/disk output and an owned Windows
@@ -61,6 +64,8 @@ export async function runProcess(exe: string, args: string[], cwd: string, optio
   onState?: (state: ExecutionState) => void;
   /** WSL brokers outlive commands; use client-tree cleanup for WSL calls. */
   windowsJob?: boolean;
+  /** Opt-in for run-script; shared shell output/onData and raw logs stay unchanged. */
+  compactOutput?: boolean;
 }): Promise<ExecOutcome> {
   options.signal?.throwIfAborted();
   if (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0 || options.timeoutMs > 2147483647) {
@@ -91,6 +96,7 @@ export async function runProcess(exe: string, args: string[], cwd: string, optio
     : args, { cwd, env, windowsHide: true, stdio: [runner ? "pipe" : "ignore", "pipe", "pipe"] });
 
   let output = "", totalBytes = 0, totalLines = 1;
+  const display = options.compactOutput ? new ScriptOutput() : undefined;
   let tailDropped = false, timedOut = false;
   let failure: Error | undefined;
   let logWarning: string | undefined;
@@ -117,7 +123,7 @@ export async function runProcess(exe: string, args: string[], cwd: string, optio
   };
   const emit = () => {
     lastUpdate = performance.now();
-    let view = output.slice(-STREAM_VIEW_CHARS);
+    let view = (display?.text ?? output).slice(-STREAM_VIEW_CHARS);
     if (/^[\uDC00-\uDFFF]/.test(view)) view = view.slice(1);
     try { options.onUpdate?.(view); } catch (error) { callbackFailed(error); }
   };
@@ -138,6 +144,7 @@ export async function runProcess(exe: string, args: string[], cwd: string, optio
     child.stdout!.resume(); child.stderr!.resume();
   };
   const append = (text: string) => {
+    display?.append(text);
     totalBytes += Buffer.byteLength(text, "utf8");
     for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) totalLines++;
     output += text;
@@ -190,8 +197,10 @@ export async function runProcess(exe: string, args: string[], cwd: string, optio
       (child.exitCode !== null || child.signalCode !== null ? "owner_exited" : "unverified") : "not_requested" },
     outputLogPath: logDisabled ? undefined : logPath,
     warning: [execution.warning, logWarning].filter(Boolean).join("; ") || undefined });
+  const displayOutput = display?.text;
   const outcome: ExecOutcome = { execution, exitCode, output, timedOut, totalBytes, totalLines, tailDropped,
-    logPath: logDisabled ? undefined : logPath, logWarning };
+    logPath: logDisabled ? undefined : logPath, logWarning,
+    ...(display ? { displayOutput, displayTailDropped: display.truncated } : {}) };
   if (options.signal?.aborted) throw new ProcessExecutionError("aborted", outcome);
   if (failure) throw new ProcessExecutionError(failure.message, outcome);
   return outcome;

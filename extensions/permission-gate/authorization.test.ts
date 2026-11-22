@@ -81,6 +81,8 @@ try {
   emitStart();
   const fresh = createShellAuthorizer({ on() {}, appendEntry() {} } as any);
   assert.match((await fresh(source, unidentified))!, /rejected/);
+  answer = "rejected";
+  assert.match((await fresh(source, unidentified))!, /Not executed.*Wait for new user instructions/);
   answer = "allowed-once";
   assert.equal(await fresh(source, unidentified), undefined);
   assert.match((await fresh(source, { ...unidentified, hasUI: false }))!, /unavailable/);

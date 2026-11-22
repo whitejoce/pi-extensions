@@ -30,7 +30,8 @@ export function anySearchResults(value: unknown): SearchResult[] {
     catch { throw new ApiError(502, "Invalid URL in AnySearch results"); }
     const snippet = (row.snippet as string | undefined) ?? (row.content as string | undefined) ?? "";
     return { title: row.title || "(untitled)", url: row.url, snippet: snippet.slice(0, 600),
-      summary: snippet.slice(0, 600), rerank_score: null, authority: null, site_name: null, date: null };
+      summary: snippet.slice(0, 600), summary_truncated: snippet.length > 600,
+      rerank_score: null, authority: null, site_name: null, date: null };
   });
 }
 
@@ -42,14 +43,24 @@ const headers = (key: string) => ({ "Content-Type": "application/json", Authoriz
 
 export const anysearch = {
   id: "anysearch",
+  driver: "anysearch",
   label: "AnySearch",
   defaultBaseUrl: "https://api.anysearch.com",
   requireHttps: true,
   autoPriority: 20,
-  credentials: { keyFields: ["anysearch_api_key"], baseUrlFields: ["anysearch_base_url"] },
+  capabilities: ["web_search", "web_fetch", "discover"] as const,
+  capabilitiesSummary: "web_search · web_fetch · discover",
   priceCny: { search: null, fetch: null },
+  discover: {
+    request: (domains, key) => {
+      const query = new URLSearchParams([...domains].map(domain => ["domain", domain]));
+      return { path: `/v1/sub-domains?${query}`, method: "GET", headers: { Accept: "application/json", Authorization: `Bearer ${key}` } };
+    },
+  },
   search: {
-    request: (query, count, key) => ({ path: "/v1/search", method: "POST", headers: headers(key), body: { query, max_results: count, format: "json" } }),
+    request: (query, count, key, options) => ({ path: "/v1/search", method: "POST", headers: headers(key), body: { query, max_results: count, format: "json",
+      ...(options?.tag ? { tag: options.tag } : {}), ...(options?.params ? { params: options.params } : {}),
+      ...(options?.zone ? { zone: options.zone } : {}), ...(options?.language ? { language: options.language } : {}) } }),
     parse: anySearchResults,
   },
   fetch: {

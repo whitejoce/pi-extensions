@@ -58,7 +58,7 @@ const DANGEROUS_COMMAND_RULES: DangerousRule[] = [
 ];
 
 /** Exact basenames that must never be read/written/edited by model tools. */
-const SENSITIVE_BASENAMES = new Set(["auth.json"]);
+const SENSITIVE_BASENAMES = new Set(["auth.json", "web_search_auth.json"]);
 
 /** Safe templates are useful project documentation, not runtime credentials. */
 const SAFE_ENV_BASENAMES = new Set([
@@ -76,7 +76,7 @@ const REDIRECTION = /(?:^|\s)(?:\d?>|<)\s*/;
  * or `my-auth.json` as the protected basenames.
  */
 const ENV_REFERENCE = /(?<![\w.-])(?:(?:[A-Za-z]:|~|\.{1,2})[\\/]|[\w .-]+[\\/])*\.env(?:\.[\w.-]+)?/gi;
-const AUTH_REFERENCE = /(?<![\w.-])(?:(?:[A-Za-z]:|~|\.{1,2})[\\/]|[\w .-]+[\\/])*auth\.json(?![\w.-])/gi;
+const AUTH_REFERENCE = /(?<![\w.-])(?:(?:[A-Za-z]:|~|\.{1,2})[\\/]|[\w .-]+[\\/])*(?:auth|web_search_auth)\.json(?![\w.-])/gi;
 
 export function detectDangerousCommands(command: string): DangerousCommandInfo[] {
   const results: DangerousCommandInfo[] = [];

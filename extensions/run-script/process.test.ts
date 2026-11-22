@@ -18,6 +18,20 @@ try {
   assert.equal(full.exitCode, 0, full.output);
   assert.ok(full.logPath);
   assert.match(readFileSync(full.logPath, "utf8"), /complete-log/);
+  const rawProgress = "ordinary\r\n\x1b[32mcolored中文\r\x1b[0m\nDownload: [#a12b 1MiB/2MiB(50%) CN:1 DL:1MiB ETA:1s]\r" +
+    "Download: [#a12b 2MiB/2MiB(100%) CN:1 DL:1MiB ETA:0s]\r\ndone\r\n";
+  const updates: string[] = [];
+  const presented = await run(`process.stdout.write(${JSON.stringify(rawProgress)})`, {
+    compactOutput: true, log: true, onUpdate: text => updates.push(text),
+  });
+  assert.equal(presented.output, rawProgress, "raw retained output remains byte-for-byte equivalent UTF-8 text");
+  assert.equal(readFileSync(presented.logPath!, "utf8"), rawProgress, "disk log keeps intermediate progress and CR");
+  assert.equal(presented.displayOutput, "ordinary\n\x1b[32mcolored中文\x1b[0m\nDownload: [#a12b 2MiB/2MiB(100%) CN:1 DL:1MiB ETA:0s]\ndone\n");
+  assert.equal(updates.at(-1), presented.displayOutput);
+  assert.equal(presented.displayTailDropped, false);
+  const unchanged = await run(`process.stdout.write(${JSON.stringify(rawProgress)})`);
+  assert.equal(unchanged.output, rawProgress);
+  assert.equal(unchanged.displayOutput, undefined, "shared shell/checker paths do not opt into presentation changes");
   const cap = await run("console.log('x'.repeat(3000));console.log('TAIL');", { log: true, maxLogBytes: 1024 });
   assert.equal(cap.exitCode, 0, cap.output);
   assert.equal(cap.logPath, undefined);

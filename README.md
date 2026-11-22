@@ -9,11 +9,11 @@
 | `auto-summary` | `/summary` 保存最近回复，或按要求生成版本化 Markdown。 |
 | `powershell-bash` | 提供增强的 PowerShell 7 执行器、执行状态与 `/harness` 诊断。 |
 | `tps-status` | 在终端状态栏显示助手回复的生成速度。 |
-| `anim-compaction` | 压缩上下文时显示动画与统计，`/anim` 切换样式。 |
+| `anim-compaction` | 压缩上下文时在编辑器顶边框（或上方 widget 回退）显示动画与统计，`/anim` 切换样式。 |
 | `notify-dot` | 用标题标记提示完成、出错或等待确认，支持焦点清除及 `/notifydiag` 诊断。 |
 | `ai-rename` | `/n` 自动生成会话名称，或直接设置名称。 |
 | `permission-gate` | 拦截敏感文件访问，对危险命令请求确认，提权调用每次单独确认就绪。 |
-| `web-search` | 支持 DeepSeek / AnySearch 搜索，默认优先 DeepSeek、无凭据时选择已配置的 AnySearch；支持网页分页和 `/websearch` 直接查询。 |
+| `web-search` | 支持 DeepSeek / AnySearch / 可选 xAI (X Search) 与自定义 driver 实例；提供 `/websearch` 多页管理工作区、Auto/Fixed 路由、网页分页、能力发现及按需延迟暴露的 `x_search`。 |
 | `write-transforms` | 增强 `read/edit/write`：读取版本约束、保守匹配与写后校验。 |
 | `plugin-manager` | `/plugins` 管理 Global/Project 扩展开关，保存后应用原生重载。 |
 
@@ -23,7 +23,7 @@
 
 ## 安装与更新
 
-前置要求：Pi 1.4.0 或更新版本（当前验证版本为 1.4.0）、Node.js、Git、PowerShell 7；`notify-dot` 的前台探测仅在 Windows Terminal 下生效。
+前置要求：Pi 1.6.0 或更新版本、Node.js、Git、PowerShell 7；`notify-dot` 的前台探测仅在 Windows Terminal 下生效。
 
 首次安装，在终端执行：
 
@@ -43,7 +43,7 @@ pi update git:github.com/whitejoce/pi-extensions
 
 `pi update --extensions` 可更新所有已安装的扩展包；单独 `pi update` 更新的是 Pi 本身。安装或更新后，在已打开的 Pi 中执行 `/reload`，或重启 Pi。
 
-搜索的个人配置保存在 `~/.pi/agent/config/pi-extensions/.env.web-search`，详见 [web-search 配置](docs/extensions.md#web-search)。配置与包代码分开，更新无需重新填写密钥。`agent/AGENTS.md` 是供审阅的规则归档，包安装不会覆盖个人规则文件。
+搜索的个人配置保存在 `~/.pi/agent/web_search.json` 与 `~/.pi/agent/web_search_auth.json`（也可直接复用 Pi `auth.json` 中的凭据引用），详见 [web-search 配置](docs/extensions.md#web-search) 与 [web-search 详细说明](extensions/web-search/README.md)。配置与包代码分开，更新无需重新填写密钥。`agent/AGENTS.md` 是供审阅的规则归档，包安装不会覆盖个人规则文件。
 
 从手动复制方式迁移，或继续手动安装，见 [安装与迁移](docs/extensions.md#安装与迁移)。
 
@@ -54,6 +54,7 @@ pi update git:github.com/whitejoce/pi-extensions
 /summary [可选整理要求]
 /anim [可选样式 comet|wave|chase|random]
 /n [可选名字]
+/websearch
 /websearch <query>
 /websearch fetch <n|url>
 /websearch status
@@ -69,7 +70,7 @@ pi update git:github.com/whitejoce/pi-extensions
 - `/summary` 无参数时保存最近一次助手文本回复；带参数时调用当前模型生成文档。已有会话名时直接复用；未命名时先调用模型生成标题，保存成功后设置会话名。文件保存在当前工作目录，使用 `-vN.md` 避免覆盖。
 - `/anim` 无参数时选择样式，带参数时直接设置；压缩动画会自动显示。
 - `/n` 带名字时直接设置，单独执行时调用当前模型生成名称。
-- `/websearch` 按配置直接调用 DeepSeek Search API 或 AnySearch；模型也可以使用 `web_search` / `web_fetch` 工具。渠道与密钥暂由用户手工配置，修改后 `/reload` 或重启；本次不包含统一供应商设置 UI、邮箱注册或热切换。异常渠道/地址配置不影响状态命令加载，修正后重载即可。
+- `/websearch` 无参数或 `status` 在 TUI 中打开多页工作区（`Overview | Search | DeepSeek | AnySearch | xAI (X Search)` 及自定义实例），支持 Auto/Fixed 路由、优先级轮转、失败恢复策略、连接测试 `[T]`、AnySearch 能力发现与 `Space` 分批暂存上下文；带查询时直接搜索。模型与 codemode 使用 `web_search`、`web_fetch`、`web_search_capabilities`（以及启用 `xAI (X Search)` 时延迟暴露的 `x_search`）。配置与凭据通过 `web_search.json` / `web_search_auth.json` 管理，不再读取旧 `.env` 文件。
 - `/plugins` 在一张表中编辑 Global 默认与 Project 覆盖，Ctrl+R 恢复继承，Ctrl+S 保存两列并关闭界面、重载资源。工具启用由 Pi 原生处理，详见 [扩展管理](docs/extensions.md#plugin-manager)。
 - `/skill:pi-upgrade-review` 读取本地升级记录、核对当前扩展与公开 API，并运行适用的现有离线检查；报告默认归档到实际 Pi agent 目录的 `docs/pi-upgrade-reviews/`，与包代码分开。
 

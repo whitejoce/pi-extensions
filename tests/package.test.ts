@@ -6,7 +6,7 @@ import { basename, join, resolve } from "node:path";
 import { mock } from "node:test";
 import { fileURLToPath } from "node:url";
 import { DefaultPackageManager, discoverAndLoadExtensions, SettingsManager } from "@earendil-works/pi-coding-agent";
-import { readConfigEnvFile } from "../extensions/web-search/client.js";
+import { ConfigurationRepository } from "../extensions/web-search/config-store.js";
 
 const repository = fileURLToPath(new URL("../", import.meta.url));
 const root = mkdtempSync(join(tmpdir(), "pi-package-"));
@@ -91,16 +91,18 @@ try {
     }
   }
 
-  const config = join(agentDir, "config", "pi-extensions", ".env.web-search");
-  mkdirSync(join(agentDir, "config", "pi-extensions"), { recursive: true });
-  writeFileSync(config, "api_key=test-personal\nbase_url=https://personal.example\n", "utf8");
+  const config = join(agentDir, "web_search.json");
+  const personalUrl = "https://personal.example/v1/tools/search";
+  writeFileSync(config, JSON.stringify({ version: 1, providers: { deepseek: { baseUrl: "https://personal.example" } } }), "utf8");
   const before = readFileSync(config);
-  assert.equal(readConfigEnvFile().api_key, "test-personal");
+  const personalSearchUrl = () => new ConfigurationRepository({ agentDir, readPiCredential: () => undefined })
+    .load().providers.find((item) => item.adapter.id === "deepseek")?.info.searchUrl;
+  assert.equal(personalSearchUrl(), personalUrl);
   rmSync(relocated, { recursive: true, force: true });
   mkdirSync(relocated);
   cpSync(join(repository, "extensions"), join(relocated, "extensions"), { recursive: true });
   assert.deepEqual(readFileSync(config), before, "replacing the package tree leaves personal configuration intact");
-  assert.equal(readConfigEnvFile().api_key, "test-personal");
+  assert.equal(personalSearchUrl(), personalUrl);
   console.log("Native extension/skill discovery, relocated loading, probe resource and persistent configuration passed");
 } finally {
   for (const [name, value] of environment) {

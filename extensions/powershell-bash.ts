@@ -4,7 +4,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { createPowerShellOperations } from "./powershell-bash/operations.js";
 import { observedShell } from "./powershell-bash/tools.js";
-import { executionObserver, registerHarnessDiagnostics } from "./shared/harness-diagnostics.js";
+import { executionObserver, executionGuidelines, registerHarnessDiagnostics } from "./shared/harness-diagnostics.js";
 import { executionText, type ExecutionState } from "./run-script/execution.js";
 
 export default function (pi: ExtensionAPI) {
@@ -19,7 +19,7 @@ export default function (pi: ExtensionAPI) {
       ...(tool.name === "powershell" ? { defaultActive: false } : {}),
       label: "PowerShell",
       description:
-        "Execute a PowerShell command on Windows using validated PowerShell Core 7+ (PI_POWERSHELL_EXE may select another Core 7+ binary, never 5.1). Explicit legacy PowerShell invocations are blocked using executable AST positions; dynamic invocation is not a sandboxed boundary. Output streams while running and is truncated to Pi's standard 2000-line/50KB limit; complete truncated output is saved to a temporary file. PowerShell uses UTF-8 plain-text output, and Python child processes receive UTF-8 defaults when their encoding environment variables are unset. The default timeout is 120 seconds. Ordinary Windows processes use a kill-on-close Job and the command waits for descendants; timeout/cancellation ends that Job. Direct WSL calls use client process-tree cleanup, which cannot guarantee termination of all Linux descendants.",
+        "Execute PowerShell Core 7+ on Windows (also under the bash tool name). Explicit legacy PowerShell targets are blocked; dynamic invocation is not sandboxed. UTF-8 output streams with a 2000-line/50KB display limit and a log when truncated. Python inherits UTF-8 defaults when unset. Default timeout: 120s. Ordinary Windows descendants use a kill-on-close Job; direct WSL calls use client-tree cleanup. Full process observations remain in execution metadata.",
       promptSnippet:
         "Execute PowerShell commands on Windows (Get-ChildItem, Select-String, Remove-Item, git, npm, etc.)",
       promptGuidelines: [
@@ -29,9 +29,7 @@ export default function (pi: ExtensionAPI) {
         "Specify -Encoding utf8 when writing text with Out-File or Set-Content.",
         "Python commands inherit UTF-8 defaults via PYTHONUTF8 and PYTHONIOENCODING when those variables are unset; override them only for an explicit compatibility requirement.",
         "Non-terminating cmdlet errors stop the command with a failing exit code; pass an explicit -ErrorAction such as SilentlyContinue when partial results are intended.",
-        "Use run-script for complex scripts when available. Otherwise save a script with write, explicitly syntax-check it and run by file path; do not inline it.",
-        "Emit heterogeneous inspection results as JSON or explicitly formatted sections. Separate modification, verification and cleanup calls.",
-        "Execution metadata tracks the process owner, not UAC acceptance or elevated descendants. Timeout can leave partial changes; verify before retrying.",
+        ...executionGuidelines,
       ],
     });
   });

@@ -1,6 +1,13 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { executionText, type ExecutionState } from "../run-script/execution.js";
 
+/** Shared verbatim so Pi can deduplicate guidelines across shell/script tools. */
+export const executionGuidelines = [
+  "In PowerShell, immediately save $LASTEXITCODE after each direct native invocation; accept only documented exit codes (rg 0/1), exit on unexpected codes, and use exit 0 after an accepted nonzero outcome. Start-Process -Wait -PassThru requires checking the child object's ExitCode.",
+  "Emit heterogeneous PowerShell inspection results as JSON or explicitly formatted sections. Separate modification, verification and temporary-file cleanup calls.",
+  "Execution metadata observes the process owner, not UAC acceptance or elevated/WSL descendants. Timeout or cancellation may leave partial changes; verify current state before retrying.",
+];
+
 const lifecycles = new WeakMap<ExtensionAPI, { generation: number }>();
 function lifecycle(pi: ExtensionAPI) {
   let value = lifecycles.get(pi);
@@ -82,12 +89,6 @@ export function registerHarnessDiagnostics(pi: ExtensionAPI): void {
       "Do not infer tool availability from old conversation text. Use run-script when directly available; nested access requires a callable gateway. " +
       "If unavailable, use the write tool to save a script, explicitly syntax-check it with the selected interpreter, then execute it by file path. " +
       "If the required file or shell tools are also unavailable, report the limitation instead of inventing an interface. " +
-      "Do not inline a complex script or enable restricted tools as a workaround. Separate modification, verification and temporary-file cleanup into independent calls. " +
-      "Format heterogeneous PowerShell inspection results explicitly (JSON or separate Format-List/Format-Table | Out-String). " +
-      "Cmdlet fail-fast does not propagate native-program failures automatically. Immediately save $LASTEXITCODE after each direct native invocation, " +
-      "accept only the exit codes documented for that operation (for example rg 0/1), and exit with any unexpected code before continuing. " +
-      "Use explicit exit 0 after an intentionally accepted nonzero result. For Start-Process -Wait -PassThru, check the child object's ExitCode instead. " +
-      "Never infer success from the final output or the owner's exited status alone. " +
-      "A timeout does not prove cancellation or absence of side effects; verify current state before retrying." };
+      "Do not inline a complex script or enable restricted tools as a workaround." };
   });
 }

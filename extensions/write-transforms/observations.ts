@@ -58,7 +58,7 @@ export class ObservationStore {
     this.records.set(token.key, record);
   }
 
-  require(key: string, hash: string, displayPath: string, full: boolean): Observation {
+  require(key: string, hash: string, displayPath: string, full: boolean, totalLines?: number): Observation {
     const record = this.records.get(key);
     if (!record) {
       throw new Error("Read required: use read on " + displayPath + " before editing or overwriting it.");
@@ -68,8 +68,22 @@ export class ObservationStore {
       throw new Error("File changed since it was read: " + displayPath + ". Read its current version and retry.");
     }
     if (full && !record.full) {
+      const missing: [number, number][] = [];
+      let next = 1;
+      if (totalLines !== undefined) {
+        for (const [start, end] of record.ranges) {
+          if (start > next) missing.push([next, start - 1]);
+          next = Math.max(next, end + 1);
+        }
+        if (next <= totalLines) missing.push([next, totalLines]);
+      }
+      const first = missing[0];
+      const hint = first ? " Missing lines: " + missing.slice(0, 5).map(([start, end]) => `${start}-${end}`).join(", ") +
+        (missing.length > 5 ? ", …" : "") + ". Next: read " + JSON.stringify({
+          path: displayPath, offset: first[0], limit: Math.min(2000, first[1] - first[0] + 1),
+        }) + "." : "";
       throw new Error("Full read required before overwriting " + displayPath +
-        ". Use read with offset/limit to read all remaining ranges, or use edit for a targeted change.");
+        "." + hint + " Use read with offset/limit to read all remaining ranges, or use edit for a targeted change.");
     }
     return record;
   }

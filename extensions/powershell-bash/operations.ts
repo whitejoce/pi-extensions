@@ -52,3 +52,4 @@ export function createPowerShellOperations(observe?: (state: ExecutionState) => 
     },
   };
 }
+

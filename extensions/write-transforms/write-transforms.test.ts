@@ -67,7 +67,7 @@ async function main(): Promise<void> {
       const native = createEditToolDefinition(dir);
       assert.deepEqual(h.edit.parameters, native.parameters);
       assert.equal(h.edit.prepareArguments, native.prepareArguments);
-      assert.equal(h.edit.renderResult, native.renderResult);
+      assert.equal(typeof h.edit.renderResult, typeof native.renderResult);
       assert.equal(h.edit.renderShell, "default");
       const path = join(dir, "unread.txt");
       await writeFile(path, "first\nsecond\n");
@@ -76,8 +76,9 @@ async function main(): Promise<void> {
       assert.equal(await readFile(path, "utf8"), "first\nsecond\n");
       const read = await h.call("read", { path, offset: 1, limit: 1 });
       assert.equal(read.structuredContent, text(read), "native structured content is retained");
-      await assert.rejects(() => h.call("write", { path, content: "lost" }), /Full read required/);
-      await h.call("edit", change(path, "second", "changed"));
+      await assert.rejects(() => h.call("write", { path, content: "lost" }), /Missing lines: 2-2.*"offset":2,"limit":1/);
+      const edited = await h.call("edit", change(path, "second", "changed"));
+      assert.match(text(edited), /First changed line: 2/);
       await h.call("edit", change(path, "changed", "again"));
       await assert.rejects(() => h.call("write", { path, content: "lost" }), /Full read required/);
       await h.call("read", { path, offset: 2, limit: 1 });
@@ -128,6 +129,9 @@ async function main(): Promise<void> {
       await writeFile(wide, "a".repeat(60_000));
       const wideRead = await h.call("read", { path: wide });
       assert.equal(wideRead.details.truncation.firstLineExceedsLimit, true);
+      assert.doesNotMatch(text(wideRead), /Use bash:|sed -n|head -c/);
+      assert.match(text(wideRead), /PowerShell.*UTF-8/);
+      assert.equal(wideRead.structuredContent, text(wideRead));
       await assert.rejects(() => h.call("edit", change(wide, "aaa", "b")), /Read required/);
       const byteCapped = join(dir, "byte-limit.txt");
       await writeFile(byteCapped, "中".repeat(10_000) + "\n" + "文".repeat(10_000));
@@ -195,15 +199,24 @@ async function main(): Promise<void> {
     // Invalid byte sequences and malformed JS Unicode are refused without lossy conversion.
     {
       const h = harness(dir);
-      const path = join(dir, "invalid.txt");
-      const bytes = Buffer.from([0x61, 0xff, 0x62]);
-      await writeFile(path, bytes);
-      await assert.rejects(() => h.call("read", { path }), /Invalid UTF-8/);
-      await assert.rejects(() => h.call("edit", change(path, "a", "z")), /Invalid UTF-8/);
-      await assert.rejects(() => h.call("write", { path, content: "new" }), /Invalid UTF-8/);
-      assert.deepEqual(await readFile(path), bytes);
+      for (const [label, bytes] of [
+        ["invalid-byte", Buffer.from([0x61, 0xff, 0x62])],
+        ["truncated-codepoint", Buffer.from([0x61, 0xe4, 0xb8])],
+        ["overlong-codepoint", Buffer.from([0x61, 0xc0, 0xaf])],
+        ["utf16-le-bom", Buffer.from([0xff, 0xfe, 0x61, 0])],
+        ["utf16-be-bom", Buffer.from([0xfe, 0xff, 0, 0x61])],
+      ] as const) {
+        const path = join(dir, label + ".txt");
+        await writeFile(path, bytes);
+        await assert.rejects(() => h.call("read", { path }), /Invalid UTF-8/);
+        await assert.rejects(() => h.call("edit", change(path, "a", "z")), /Invalid UTF-8/);
+        await assert.rejects(() => h.call("write", { path, content: "new" }), /Invalid UTF-8/);
+        assert.deepEqual(await readFile(path), bytes, label + " is never converted or rewritten");
+      }
       assert.throws(() => encodeUtf8("\ud800"), /surrogate/);
-      assert.equal(decodeUtf8(Buffer.from("\uFEFF中文"), path), "\uFEFF中文");
+      assert.throws(() => encodeUtf8("\udc00"), /surrogate/);
+      const unicode = "\uFEFF中文🙂 e\u0301";
+      assert.equal(decodeUtf8(Buffer.from(unicode), "valid.txt"), unicode);
     }
 
     // Transform output, not pre-transform text, determines disk bytes, diff and next version.
@@ -223,7 +236,7 @@ async function main(): Promise<void> {
       await h.call("edit", change(path, "z=3", "z=4"));
     }
 
-    // Diff and patch also include byte-affecting BOM/line-ending transforms.
+    // Display diff uses LF copies; BOM changes remain visible and the patch retains raw bytes.
     {
       const before = "\uFEFFa\r\nb\n";
       const after = "a\nb\n";
@@ -236,7 +249,7 @@ async function main(): Promise<void> {
       await h.call("read", { path });
       const result = await h.call("edit", change(path, "a", "A"));
       assert.equal(await readFile(path, "utf8"), after);
-      assert.equal(result.details.diff, generateDiffString(before, after).diff);
+      assert.equal(result.details.diff, generateDiffString(before.replace(/\r\n/g, "\n"), after).diff);
       assert.equal(result.details.patch, generateUnifiedPatch(path, before, after));
       assert.equal(result.details.firstChangedLine, 1);
     }

@@ -25,6 +25,11 @@ assert.equal(sensitivePathLabel(".env.dist", cwd), undefined);
 assert.equal(sensitivePathLabel("my.env", cwd), undefined);
 assert.equal(sensitivePathLabel("C:\\fictional-project\\auth.json", cwd), "auth.json");
 assert.equal(sensitivePathLabel("C:\\fictional-project\\my-auth.json", cwd), undefined);
+assert.equal(sensitivePathLabel("C:\\fictional-project\\web_search_auth.json", cwd), "web_search_auth.json");
+assert.equal(sensitivePathLabel("C:\\fictional-project\\web_search.json", cwd), undefined);
+assert.equal(detectSensitiveShellAccess('Get-Content "C:\\fictional-project\\web_search_auth.json"'), "web_search_auth.json");
+assert.equal(detectSensitiveGlob("**/web_search_auth.json"), "web_search_auth.json");
+assert.equal(detectSensitiveGlob("!web_search_auth.json"), undefined);
 
 const linkDir = mkdtempSync(join(tmpdir(), "pi-policy-test-"));
 try {

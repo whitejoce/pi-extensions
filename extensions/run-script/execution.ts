@@ -32,11 +32,7 @@ export const executionSchema = Type.Object({
   outputLogPath: Type.Optional(Type.String()), warning: Type.Optional(Type.String()),
 });
 
-export function executionText(state: ExecutionState): string {
-  const exitCode = typeof state.exitCode === "number" ? `exit code ${state.exitCode}` : "exit code unavailable";
-  const result = state.status === "exited" ?
-    ` (${state.exitCode === 0 ? "success" : typeof state.exitCode === "number" ? "failure" : "result unknown"}, ${exitCode})` :
-    state.status ? ` (${exitCode})` : "";
+export function executionAdvice(state: ExecutionState): string {
   let advice = "";
   switch (state.status) {
     case "exited":
@@ -57,12 +53,33 @@ export function executionText(state: ExecutionState): string {
       advice = "Execution failed; this status does not establish whether work ran. Check output and current state before retrying.\n";
       break;
   }
+  return advice;
+}
+
+export function executionText(state: ExecutionState): string {
+  const exitCode = typeof state.exitCode === "number" ? `exit code ${state.exitCode}` : "exit code unavailable";
+  const result = state.status === "exited" ?
+    ` (${state.exitCode === 0 ? "success" : typeof state.exitCode === "number" ? "failure" : "result unknown"}, ${exitCode})` :
+    state.status ? ` (${exitCode})` : "";
   return `Execution ${state.id}: ${state.status ?? state.phase}${result}; ${state.phase === "finished" ? "elapsed" : "observed elapsed"} ${(state.elapsedMs / 1000).toFixed(1)}s; ` +
     `owner PID ${state.ownerPid ?? "unavailable"}; started ${state.startedAt}\n` +
     `Cleanup: ${state.cleanup.result}; scope ${state.cleanup.scope}. ` +
     "Elevated/out-of-Job processes and WSL Linux descendants are not verified.\n" +
     (state.outputLogPath ? `Output log: ${state.outputLogPath}\n` : "") +
-    (state.warning ? `warning: ${state.warning}\n` : "") + advice;
+    (state.warning ? `warning: ${state.warning}\n` : "") + executionAdvice(state);
+}
+
+/** Model-facing summary; the complete observation stays in execution metadata/audits. */
+export function compactExecutionText(state: ExecutionState): string {
+  const status = state.status === "exited" ? `exit ${state.exitCode ?? "?"}` : state.status ?? state.phase;
+  const lines = [`${status} · ${(state.elapsedMs / 1000).toFixed(1)}s`];
+  if (state.warning) lines.push(`warning: ${state.warning}`);
+  const advice = executionAdvice(state).trimEnd();
+  if (advice) lines.push(advice);
+  if (state.cleanup.scope !== "windows-job" || state.cleanup.result === "unverified") {
+    lines.push(`Cleanup: ${state.cleanup.result}; scope ${state.cleanup.scope}. Descendant state is unverified; check before retrying.`);
+  }
+  return lines.join("\n");
 }
 
 /** Preserve observed outcomes even when the public process API must reject cancellation. */

@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "credentials": {
+    "anysearch": { "type": "api_key", "key": "YOUR_ANYSEARCH_API_KEY" }
+  }
+}

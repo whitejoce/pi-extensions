@@ -16,6 +16,8 @@ const nonnegative = (value: unknown): number => typeof value === "number" && Num
 export interface UsageFact {
   provider: string;
   model: string;
+  /** Concrete provider response model; model remains the recorded/requested identity. */
+  responseModel?: string;
   usage: Usage;
   currency?: Currency;
   conversation: boolean;
@@ -60,6 +62,7 @@ export function readUsageFact(value: unknown, nativeCurrency?: Currency, annotat
     input: nonnegative(rawCost?.input), output: nonnegative(rawCost?.output),
     cacheRead: nonnegative(rawCost?.cacheRead), cacheWrite: nonnegative(rawCost?.cacheWrite),
     total: expense ? owner!.amount as number : nonnegative(rawCost?.total),
+    ...(!expense && typeof rawCost?.totalFromProvider === "boolean" ? { totalFromProvider: rawCost.totalFromProvider } : {}),
   };
   const input = nonnegative(raw?.input), output = nonnegative(raw?.output);
   const cacheRead = nonnegative(raw?.cacheRead), cacheWrite = nonnegative(raw?.cacheWrite);
@@ -74,6 +77,7 @@ export function readUsageFact(value: unknown, nativeCurrency?: Currency, annotat
     reasoning: nonnegative(raw?.reasoning), ...(raw?.cacheWrite1h !== undefined ? { cacheWrite1h: nonnegative(raw.cacheWrite1h) } : {}), cost };
   return {
     provider, model, currency, conversation, kind,
+    ...(typeof owner?.responseModel === "string" && owner.responseModel ? { responseModel: owner.responseModel } : {}),
     ...(entry.customType === EXTENSION_USAGE_ENTRY ? { eventId: owner!.id as string, source: owner!.source as string } : {}),
     ...(pricing ? { amounts: priceAmounts(usage, pricing) } : {}),
     usage,

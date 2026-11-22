@@ -39,18 +39,26 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'TypeScript check failed' }
     foreach ($test in @(
         'extensions/web-search/config.test.ts', 'extensions/web-search/providers.test.ts',
-        'extensions/web-search/adapters.test.ts', 'extensions/web-search/runtime.test.ts', 'tests/package.test.ts',
+        'extensions/web-search/adapters.test.ts', 'extensions/web-search/runtime.test.ts',
+        'extensions/web-search/web-search.test.ts', 'extensions/web-search/client.test.ts',
+        'extensions/web-search/configuration-runtime.test.ts', 'extensions/web-search/routing.test.ts',
+        'extensions/web-search/anysearch-local.test.ts', 'tests/package.test.ts',
         'extensions/permission-gate/policy.test.ts', 'extensions/permission-gate/elevation.test.ts',
         'extensions/permission-gate/authorization.test.ts', 'extensions/permission-gate/lifecycle.test.ts',
         'extensions/permission-gate/approval.test.ts', 'extensions/permission-gate/dialog.test.ts',
         'extensions/plugin-manager/config.test.ts', 'extensions/plugin-manager/runtime.test.ts',
         'extensions/ai-rename/ai-rename.test.ts', 'extensions/auto-summary/document.test.ts',
-        'extensions/auto-summary/naming.test.ts', 'extensions/tps-status/tps.test.ts',
-        'extensions/write-transforms/matcher.test.ts', 'extensions/write-transforms/write-transforms.test.ts',
+        'extensions/auto-summary/naming.test.ts', 'extensions/auto-summary/model-call.test.ts',
+        'extensions/tps-status/tps.test.ts', 'extensions/anim-compaction/anim-compaction.test.ts',
+        'extensions/write-transforms/matcher.test.ts', 'extensions/write-transforms/render.test.ts',
+        'extensions/write-transforms/write-transforms.test.ts',
         'extensions/notify-dot/notify-dot.test.ts', 'extensions/notify-dot/focus-diagnostics.test.ts',
         'extensions/notify-dot/fullscreen-focus.test.ts',
         'extensions/powershell-bash/powershell-bash.test.ts', 'extensions/powershell-bash/diagnostics.test.ts',
-        'extensions/run-script/process.test.ts'
+        'extensions/powershell-bash/loadout.test.ts',
+        'extensions/run-script/process.test.ts', 'extensions/run-script/execution.test.ts',
+        'extensions/run-script/output.test.ts', 'extensions/run-script/render.test.ts',
+        'extensions/run-script/result.test.ts'
     )) {
         Write-Output "Running $test"
         node -e $runner $nodeModules $PiPackageDir (Join-Path $repository $test)

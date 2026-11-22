@@ -1,6 +1,7 @@
 import type { SearchAdapter } from "../provider.js";
 import { ApiError, fetchResult, validateUrl } from "../response.js";
 import type { SearchResult } from "../types.js";
+import { unescapeMd } from "../content.js";
 
 export const PRICE_PER_CALL_CNY = 0.005;
 
@@ -30,11 +31,13 @@ const headers = (key: string) => ({ "Content-Type": "application/json", Authoriz
 
 export const deepseek = {
   id: "deepseek",
+  driver: "deepseek",
   label: "DeepSeek",
   defaultBaseUrl: "https://api.deepseek.com",
   requireHttps: false,
   autoPriority: 10,
-  credentials: { keyFields: ["api_key", "apikey"], baseUrlFields: ["base_url", "baseUrl"], authProvider: "deepseek" },
+  capabilities: ["web_search", "web_fetch"] as const,
+  capabilitiesSummary: "web_search · web_fetch · ¥0.005/call",
   priceCny: { search: PRICE_PER_CALL_CNY, fetch: PRICE_PER_CALL_CNY },
   search: {
     request: (query, count, key) => ({ path: "/v1/tools/search", method: "POST", headers: headers(key), body: { query, count, need_content: false } }),
@@ -42,7 +45,7 @@ export const deepseek = {
   },
   fetch: {
     request: (url, key) => ({ path: "/v1/tools/fetch", method: "POST", headers: headers(key), body: { url } }),
-    parse: fetchResult,
+    parse: value => { const page = fetchResult(value); return { ...page, content: unescapeMd(page.content) }; },
   },
   httpError(status, text) {
     let message = text;

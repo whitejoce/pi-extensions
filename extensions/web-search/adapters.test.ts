@@ -1,18 +1,17 @@
 import assert from "node:assert/strict";
 import { SearchClient } from "./client.js";
-import { selectProvider } from "./configuration.js";
+import { fixtureRepository } from "./test-fixtures.js";
 import type { SearchAdapter } from "./provider.js";
 import { orderedProviders, providers } from "./registry.js";
 import { ApiError } from "./response.js";
-import { anysearch } from "./providers/anysearch.js";
 
 assert.deepEqual(orderedProviders().map(adapter => adapter.id), ["deepseek", "anysearch"]);
 for (const [id, adapter] of Object.entries(providers)) assert.equal(id, adapter.id);
 for (const provider of ["exa", "toString"]) {
-  const invalid = new SearchClient({ readEnvFile: () => ({ provider }), readCredential: () => undefined });
+  const invalid = new SearchClient({ configuration: fixtureRepository({ provider }).load() });
   assert.equal(invalid.provider, "unavailable");
-  assert.match(invalid.stats().lastError!, /provider/);
-  await assert.rejects(invalid.search("blocked"), /provider/);
+  assert.match(invalid.stats().lastError!, /routing/);
+  await assert.rejects(invalid.search("blocked"), /routing/);
 }
 
 // An offline third provider proves the coordinator does not depend on either wire protocol.
@@ -22,7 +21,6 @@ const fixture: SearchAdapter = {
   defaultBaseUrl: "https://fixture.example",
   requireHttps: true,
   autoPriority: 30,
-  credentials: { keyFields: ["fixture_key"], baseUrlFields: ["fixture_url"] },
   priceCny: { search: 0.02, fetch: 0.03 },
   search: {
     request: (query, count, key) => ({ path: `/lookup?q=${encodeURIComponent(query)}&limit=${count}`,
@@ -43,9 +41,8 @@ const fixture: SearchAdapter = {
   httpError: status => new ApiError(status, `Fixture HTTP ${status}`),
   networkError: () => new ApiError(504, "Fixture network failure"),
 };
-const file = { fixture_key: "test-fixture", api_key: "test-deep" };
 let calls = 0;
-const client = new SearchClient({ adapters: [fixture], readEnvFile: () => file, readCredential: () => undefined,
+const client = new SearchClient({ adapters: [fixture], apiKey: "test-fixture",
   fetchImpl: async (url, init) => {
     calls++;
     assert.equal(new Headers(init?.headers).get("x-api-key"), "test-fixture");
@@ -71,14 +68,13 @@ assert.deepEqual(expenses, [0.02, 0.03]);
 assert.equal(client.stats().estimatedCostCny, 0.05, "status sums operation-specific prices, not calls times a single price");
 
 const searchOnly = new SearchClient({ adapters: [{ ...fixture, fetch: undefined, priceCny: { search: 0.02, fetch: null } }],
-  readEnvFile: () => file, fetchImpl: async () => { throw new Error("must not dispatch unsupported extraction"); } });
+  apiKey: "test-fixture", fetchImpl: async () => { throw new Error("must not dispatch unsupported extraction"); } });
 await assert.rejects(searchOnly.fetchPage("https://example.com"), /does not support page extraction/);
 assert.equal(searchOnly.stats().dailyPending, 0);
 assert.equal(searchOnly.stats().billed, 0);
 assert.equal(searchOnly.stats().estimatedCostCny, 0);
 
-const ordered = [...orderedProviders(), fixture];
-assert.equal(selectProvider("auto", { fixture_key: "test-fixture" }, () => undefined, undefined, ordered).adapter.id, "fixture");
-assert.equal(selectProvider("auto", { fixture_key: "test-fixture", anysearch_api_key: "test-any" }, () => undefined, undefined, ordered).adapter.id, anysearch.id);
-assert.equal(selectProvider("auto", { ...file, anysearch_api_key: "test-any" }, () => undefined, undefined, ordered).adapter.id, "deepseek");
+const prioritized = new SearchClient({ adapters: [fixture, ...orderedProviders()], apiKey: "test-explicit" });
+assert.equal(prioritized.provider, "deepseek", "explicit Auto injection follows adapter priority");
+assert.equal(new SearchClient({ adapters: [], apiKey: "test-explicit" }).provider, "unavailable");
 console.log("Adapter contract: third-provider routing, custom auth, GET/POST, capabilities and per-operation pricing passed");

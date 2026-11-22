@@ -93,10 +93,13 @@ type FakeFactory = (
 ) => GateConfirmComponent;
 let interacted: GateConfirmComponent | undefined;
 const ui = {
-  custom: (factory: FakeFactory) =>
-    new Promise(() => {
+  custom: (factory: FakeFactory, options: Parameters<ExtensionUIContext["custom"]>[1]) => {
+    assert.equal(options?.overlay, true);
+    assert.deepEqual(options?.blocked, { kind: "permission", message: "等待授权确认" });
+    return new Promise(() => {
       interacted = factory(undefined, theme, undefined, () => {});
-    }),
+    });
+  },
 } as unknown as Pick<ExtensionUIContext, "custom">;
 const decision = overlayDecision(ui, data);
 await Promise.resolve();

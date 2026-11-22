@@ -85,7 +85,7 @@ export function createShellAuthorizer(pi: Pick<ExtensionAPI, "on" | "appendEntry
     const secretLabel = detectSensitiveShellAccess(command);
     if (secretLabel) {
       if (ctx.hasUI) ctx.ui.notify(`已拦截可能触及敏感文件的命令：${secretLabel}`, "warning");
-      return `Blocked shell access that may touch secrets (${secretLabel}): ${commandPreview(command)}`;
+      return `Blocked shell access that may touch secrets (${secretLabel}). Not executed. Do not retry through another tool; request a permitted source from the user.`;
     }
     const sourceHash = createHash("sha256").update(command).digest("hex");
     let elevation: ElevationIntent[];
@@ -155,7 +155,11 @@ export function createShellAuthorizer(pi: Pick<ExtensionAPI, "on" | "appendEntry
     if (outcome === "allowed-session" && contextHash) owner.grants.add(contextHash);
     audit("approval-decided", { ...metadata, outcome, waitedMs: Math.max(0, Math.round(performance.now() - askedAt)),
       ...(contextChanged ? { contextChanged: true } : {}) });
-    return outcome === "allowed-once" || outcome === "allowed-session" ? undefined :
-      `Blocked (${outcome}): ${contextChanged ? "execution context changed; confirm again. " : ""}${assessment.reasons.map(reason => reason.label).join(", ")}`;
+    if (outcome === "allowed-once" || outcome === "allowed-session") return undefined;
+    const next = contextChanged ? "execution context changed; inspect the new context before requesting confirmation again." :
+      outcome === "rejected" ? "The user did not approve this operation. Wait for new user instructions; do not retry through another tool." :
+      outcome === "cancelled" ? "Authorization was cancelled. Wait for new user instructions before retrying." :
+      "Confirmation UI was unavailable or failed. Restore an interactive confirmation UI before requesting approval again.";
+    return `Blocked (${outcome}): ${assessment.reasons.map(reason => reason.label).join(", ")}. Not executed; ${next}`;
   };
 }

@@ -51,7 +51,7 @@ export class ConfigService {
   }
   private checkCurrent(): void { if (!this.isCurrent()) throw new Error("This plugin manager belongs to an old runtime. Reopen /plugins."); }
   private async resolveSnapshot(settings: SettingsManager): Promise<{ snapshot: StateSnapshot; resources: Map<string, ResolvedResource> }> {
-    const resolveResources = (manager: SettingsManager) => new DefaultPackageManager({ cwd: this.cwd, agentDir: this.agentDir, settingsManager: manager }).resolve(async () => "skip");
+    const resolveResources = (manager: SettingsManager) => new DefaultPackageManager({ cwd: this.cwd, agentDir: this.agentDir, settingsManager: manager, commandOutput: "capture" }).resolve(async () => "skip");
     const [inherited, effective] = await Promise.all([
       resolveResources(memorySettings({ global: settings.getGlobalSettings(), project: {} }, false)), resolveResources(settings),
     ]);

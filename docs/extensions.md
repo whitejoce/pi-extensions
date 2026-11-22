@@ -10,14 +10,10 @@
 
 从旧的手动复制方式迁移，只需处理一次：
 
-1. 如果使用旧 `~/.pi/agent/extensions/web-search/.env`，先将 `api_key` 与可选的 `base_url` 保存到 `~/.pi/agent/config/pi-extensions/.env.web-search`。不要覆盖已有个人配置；有两份时先核对内容。
+1. 如果曾使用旧 `.env` 或 `~/.pi/agent/config/pi-extensions/.env.web-search`，`web-search` 现已改为 JSON 配置，不再读取 `.env` 文件；请按 [`web_search.example.json`](../extensions/web-search/examples/web_search.example.json) 与 [`web_search_auth.example.json`](../extensions/web-search/examples/web_search_auth.example.json) 在 `~/.pi/agent/` 下准备 `web_search.json` 和 `web_search_auth.json`（DeepSeek 默认直接复用 Pi `auth.json` 中的 `deepseek` 凭据，无需重复填写）。
 2. 将旧安装中本仓库已有的入口 `.ts` 文件移到 Pi 自动发现目录之外备份，避免旧副本与包同时注册命令和工具。只处理 README 表中列出的扩展入口，保留其他扩展、个人规则和配置。辅助目录可能被其他扩展共用，无需删除。
 3. 执行 README 中的 `pi install` 命令，再重启 Pi 或执行 `/reload`。使用 `pi list` 确认包已登记。
 4. 后续只更新包；个人配置继续从固定用户目录读取。
-
-若已有手动安装的同名 `pi-upgrade-review` 技能，也先将旧技能目录移到自动发现目录之外备份，避免与包内技能重名。
-
-如果继续手动安装，将仓库 `extensions/` 的内容复制到 `~/.pi/agent/extensions/`，将 `skills/pi-upgrade-review/` 复制到 `~/.pi/agent/skills/pi-upgrade-review/`，保持相对布局完整。配套 `.ps1` 和 `.cs` 文件也需要复制。手动安装同样支持新的个人配置位置，并兼容原来的 `web-search/.env`。
 
 文中的 `~/.pi/agent` 指 Pi 当前使用的 agent 目录；设置了 `PI_CODING_AGENT_DIR` 时，个人配置与 Pi 凭据随该目录解析。`/anim` 样式仍保存在该目录的 `settings.json` 中。
 
@@ -58,7 +54,7 @@
 
 文件：[`extensions/anim-compaction.ts`](../extensions/anim-compaction.ts)
 
-- 上下文压缩触发时（手动 `/compact`、阈值自动、溢出恢复）在编辑器上方显示动画 widget：旋转指示符 + 彗星条 / 均衡器波形 / 追逐点三选一，附带金色压缩耗时、待总结消息数、压缩前 token 数，以及自动/溢出触发徽标；Esc 取消仍可用，不重复内置提示行。
+- 上下文压缩触发时（手动 `/compact`、阈值自动、溢出恢复），在 TUI 中通过 `AnimBorderEditor`（继承 `CustomEditor`）把动画直接嵌入编辑器顶部边框，替换内置 `CompactionStatusIndicator`（保留 `Esc` 取消、`↑ N more` 滚动溢出提示及其他非压缩状态）；若已注册其他自定义编辑器，则自动回退到编辑器上方的 `aboveEditor` widget。内容包含旋转指示符 + 彗星条 / 均衡器波形 / 追逐点三选一，附带金色压缩耗时、待总结消息数、压缩前 token 数、自动/溢出触发徽标，以及宽度允许时的 `(escape to cancel)` 提示。
 - 注册 `/anim` 命令切换样式（无参数弹选择列表并标记当前项，带参数直接设值），持久化写入 `settings.json`（保留其他键、拒绝损坏 JSON，序列化写入并经同目录临时文件原子替换）。
 - 样式优先级：`PI_COMET_STYLE` 环境变量 > `cometCompactionStyle` > 每次随机；配色随明暗主题自适应；仅 TUI 模式生效。
 
@@ -93,54 +89,24 @@
 
 ## web-search
 
-文件：[`extensions/web-search.ts`](../extensions/web-search.ts)
+文件：[`extensions/web-search.ts`](../extensions/web-search.ts)（完整配置与工作区说明见 [`extensions/web-search/README.md`](../extensions/web-search/README.md)，Agent / Codemode 契约见 [`extensions/web-search/agent-contract.md`](../extensions/web-search/agent-contract.md)）
 
-- 注册两个只读工具：`web_search`（计数 1–10，支持 `site:` / 引号 / `-` 排除语法；模型内容为带评分/权威度的编号结果 + 摘要）和 `web_fetch`（URL 校验 http/https 且不带凭据，按 20k 字符/页分页）。
-- 注册 `/websearch <query>` 直接搜索覆盖层（不经过模型）、`/websearch fetch <n|url>` 拉取上一次搜索的第 n 条、`/websearch status` 查看计费调用数、缓存命中、预估费用及当日额度。TUI 中使用可取消加载界面，Esc、会话切换及关闭会取消请求。
-- 计费：DeepSeek Search API，5元/1000 成功且非空的请求；失败、空内容及缓存命中不计费。每次计费操作写入一条明确为 CNY 的 `extension-usage` 服务费用，不虚构 token。
-- 搜索按原始 query + count 缓存，网页按原始 URL 缓存；TTL 为 10 分钟，两类缓存各最多 50 项、约 16 MiB。网页 `offset` 续读在缓存中本地分页，不重复请求或计费；会话切换清空缓存。
-- `PI_WEBSEARCH_DAILY_LIMIT` 默认 300，0 关闭；按当前 Pi 进程的本地自然日重置，并预留并发请求名额。失败、空内容或取消释放名额，达到额度后仍可读取免费缓存。重启清零，多个进程不共享额度。
-- 成功与错误响应均限 4 MiB，严格按 UTF-8 解码并校验结构；所有重试共用 90 秒期限，取消不重试、不回填缓存。普通镜像识别保留 URL 路径与查询参数，仅忽略片段。
-- 凭据依次解析：个人配置 `~/.pi/agent/config/pi-extensions/.env.web-search` → 旧扩展目录 `web-search/.env` → Pi auth.json 的 `deepseek` API key；默认服务地址为 `https://api.deepseek.com`。`api_key` 和 `base_url` 分别按该顺序回退，个人文件可以只覆盖其中一项。密钥不出现在日志、工具详情与错误中。
+- 注册三个常驻只读工具：`web_search`（计数 1–10，支持 `site:` / 引号 / `-` 排除语法及 AnySearch 专项 `tag` / `params` / `zone` / `language`）、`web_fetch`（URL 校验 http/https 且不带凭据，默认 20k、最高 40k 字符/页，支持 `offset` 本地分页）、`web_search_capabilities`（按需查询 AnySearch `GET /v1/sub-domains` 能力目录，1 小时独立缓存，不计入搜索费用或限额）。
+- 当 `web_search.json` 中启用并配置了 `x_search` 能力实例（如 `providers.xai`）时，在 Pi 1.6.0+ 中还会以 `exposure: "deferred"` 注册专用工具 `x_search`（通过 `tool_search` 或 `codemode` 按需发现，支持 `allowed_handles`、`date_window` 与 `enable_image_understanding`，默认模型 `grok-4.7`，请求 `POST /v1/responses`）。
+- 注册 `/websearch`（及 `/websearch status`）打开同级多页工作区：`Overview | Search | DeepSeek | AnySearch | xAI (X Search)`（以及自定义的 `driver` 实例页）：
+  - **Overview**：配置 `Auto` / `Fixed` 路由、`←→` 调整 Auto 优先级顺序与 `Recovery`（`stop` / `next`），下方提供 4 行紧凑看板（生效策略、各渠道健康状态、调用/缓存/费用与最近错误）。
+  - **Search**：按所选驱动动态适配输入字段（DeepSeek `Count`、AnySearch 自定义 `Domains` 发现与结构化 `.param` 字段、xAI `Handles` / `Window`）；支持 `Space`（`●`/`○`）/ `A` / `V` / `X` 暂存上下文，关闭覆盖层时统一发布到下一轮 Agent 上下文（非 TUI `/websearch <query>` 保持立即发布）。
+  - **供应商页**：提供 `Enabled`、`Base URL`、各驱动专属配置（DeepSeek 纯数字 `Search results` 1–10、AnySearch 套餐预算、xAI `Allowed handles` / `Date window` / `Image input`）以及 `[T] Test` 实时连通测试；静态配置文件路径与完整接口 URL 收纳在 `?` 帮助视图中。
+  - `/websearch <query>` 直接搜索；`/websearch fetch <n|url>` 拉取结果正文。TUI 中支持 Esc/`q` 取消或关闭（编辑字段时 `q` 正常输入），会话切换及关闭会取消在途请求。
+- **路由与并发**：`Auto` 模式下每次调用由模型显式指定单个可用 provider（仅一家可用时可省略），同时间只允许一个在途 `web_search`（并发返回 409），按 `recovery` 决定可恢复服务失败后停止或换下一家；`Fixed` 模式始终使用 `single`，最多允许 2 个唯一查询并行，相同请求自动合并。进程内健康追踪会在 408/429/5xx 后短暂冷却（30s）、402 后标记额度耗尽并自动避让。
+- **JSON 配置与凭据隔离**：仅读取 `~/.pi/agent/web_search.json` 与其显式引用的凭据库（Pi `auth.json` 或独立 `~/.pi/agent/web_search_auth.json`），**不再读取 `.env` 或 `.env.web-search`**，也不自动迁移旧文件。配置示例见 [`web_search.example.json`](../extensions/web-search/examples/web_search.example.json) 与 [`web_search_auth.example.json`](../extensions/web-search/examples/web_search_auth.example.json)。`web_search_auth.json` 缺失时首次加载会以只写新文件方式生成占位模板，之后只读且永不覆盖；`permission-gate` 同时保护 `web_search_auth.json`、`auth.json` 与 `.env`。自定义实例可在 `providers.<id>` 中声明 `driver: "deepseek" | "anysearch" | "xai"` 复用已有协议驱动。
+- **计费、缓存与限额**：
+  - DeepSeek Search API 按 5 元 / 1000 次成功非空请求记录明确的 CNY `extension-usage` 服务费用；AnySearch 与 xAI 缺少已确认 CNY 价格时标记未知、不虚构费用；AnySearch 无评分时保持 `null`（不伪造评分）。失败、空内容及缓存命中不计费。
+  - 搜索按供应商身份 + 精确参数缓存，网页按供应商身份 + URL 缓存（TTL 10 分钟，各限 50 项 / 约 16 MiB），`offset` 续读免费走本地缓存；会话切换或路由变更清空缓存。
+  - `PI_WEBSEARCH_DAILY_LIMIT` 默认 300（`0` 关闭），按本进程本地自然日统计成功非空请求，失败/空响应/取消释放名额，达到上限后仍可读取免费缓存。
+  - 成功与错误响应均限 4 MiB，严格 UTF-8 解码与结构校验；408/429/5xx 指数退避重试共用 90 秒期限，禁止自动跟随重定向；AnySearch 错误正文不透出原文，仅保留经 UUID 校验的 `request_id`。
 
-需要搜索时，在上述个人配置位置创建文件，填入：
-
-```dotenv
-base_url=https://api.deepseek.com
-api_key=填写你自己的密钥
-```
-
-也可以参照 [配置示例](web-search.env.example)。如果已有 Pi 的 `deepseek` API key 且使用默认服务地址，无需另建文件。配置读取不会自动创建、迁移或覆盖文件；修改配置后执行 `/reload` 或重启 Pi。
-
-### AnySearch 渠道
-
-同一个扩展支持 DeepSeek 与 AnySearch，不需要额外安装搜索插件。工具名、分页、缓存、取消与 `/websearch` 命令保持不变。默认 `provider=auto`：优先使用已配置的 DeepSeek 密钥（含 Pi 保存的 API key），没有时使用已配置的 AnySearch 密钥；两个都没有时明确提示配置。只配置 AnySearch 密钥即可自动使用，不必指定渠道。示例：
-
-```dotenv
-provider=auto
-anysearch_api_key=填写你自己的AnySearch密钥
-# 可选；默认即为下面的官方地址，只能使用 HTTPS
-anysearch_base_url=https://api.anysearch.com
-```
-
-- 不配置 `provider` 等同于 `provider=auto`；两个渠道都有凭据时始终优先 DeepSeek。空白密钥不算已配置。显式 `provider=deepseek` 或 `provider=anysearch` 可以固定渠道；缺少该渠道密钥时直接报错，不偷偷换渠道。未知渠道或无效服务地址不会阻止扩展加载；`/websearch status` 保留并显示配置错误，搜索/提取请求被拒绝，不会静默选择其他服务。修正个人配置后执行 `/reload` 或重启。
-- 自动选择只在创建或重载客户端时根据凭据进行，不会在 DeepSeek 请求失败、额度不足或密钥无效时把查询发送给 AnySearch；如需切换，使用者明确修改渠道。`/websearch status` 显示模式、实际渠道及选择原因。
-- AnySearch 使用独立的密钥和地址字段，不读取 `api_key`、`base_url` 或 Pi 的 DeepSeek 凭据，避免跨服务发送密钥；本适配要求配置密钥，不自动注册账号或回退匿名模式。
-- 搜索调用 `POST /v1/search`，把 `count` 映射到 `max_results`（1–10）；网页正文调用 `POST /v1/extract`。处理官方 `code/data` 响应封装，摘要缺失时使用截断的 `content`。首版仅提供通用搜索，不暴露垂直领域参数。
-- AnySearch 不提供 DeepSeek 的相关度和权威评分，对应结构化字段为 `null`，界面显示 `N/A`，不伪造评分。此字段变化只影响 AnySearch 渠道；DeepSeek 结果仍为数字。
-- AnySearch 的非缓存请求显示 `cost unknown`，不产生虚构的 CNY 服务费用记录；这不代表免费，以服务商账户为准。缓存命中不再发出网络请求。当前进程的默认 300 次本地限额统计成功非空请求，不代表服务端余额或精确计费次数。
-- 所有 AnySearch 错误响应均不显示原文，防止额度耗尽响应携带生成的账号或密钥；失败只显示 HTTP 状态等安全诊断，错误对象仅保留经过 UUID 格式校验的 `request_id`（响应正文或 `x-request-id`）。HTTP、业务和响应结构错误均记录到最近错误，正常解析后才清除。请求禁止自动跟随重定向，防止凭据被转发。
-- 修改配置后执行 `/reload` 或重启 Pi；`/websearch status` 显示当前渠道。不要在 issue、日志或版本库中附上个人配置文件。
-
-渠道内部使用独立适配器，共享缓存、限额与 HTTP 生命周期；新增渠道无需继续在客户端堆叠条件分支。开发边界及接入步骤见 [Provider 适配器架构](search-providers.md)。目前仅实现 DeepSeek 与 AnySearch，不接受尚未实现的 Tavily、Exa 配置值。
-
-### 手工配置与本次范围
-
-在 [AnySearch 控制台](https://anysearch.com/console/api-keys) 自行获取密钥，再写入个人配置的 `anysearch_api_key`；地址字段使用 `anysearch_base_url`，默认 `https://api.anysearch.com`。不要将 AnySearch 密钥填入 DeepSeek 的通用 `api_key` 字段，以免发送给错误服务。
-
-本次仅接入搜索与提取及内部适配器，不提供统一供应商设置 UI、`setup`/`provider` 配置子命令、邮箱注册、配置写入或热切换。配置修改后执行 `/reload` 或重启；扩展不会自动创建账号、处理匿名 402 凭据或换号。
-
-官方接口文档：[Search](https://anysearch.com/docs/api-endpoints/v1-search)、[Extract](https://anysearch.com/docs/api-endpoints/v1-extract)。
+渠道内部基于协议驱动工厂实现，新增渠道或接入自定义实例见 [Provider 适配器架构](search-providers.md)。
 
 ## write-transforms
 
@@ -195,5 +161,5 @@ anysearch_base_url=https://api.anysearch.com
 - 生成摘要时，当前会话内容可能被发送给活动模型，请根据模型服务的隐私策略使用；裸 `/n` 同理。
 - `notify-dot` 的前台探测仅在 Windows Terminal 下生效，其他终端依赖焦点报告（如支持）与按键启发式；标记在用户离开时提示，收到返回标签的焦点报告即可清除，未收到报告时仍可通过输入清除。
 - `permission-gate` 是启发式策略而非沙箱：动态拼接、混淆或未覆盖的危险命令不保证被拦；白名单按命令哈希匹配，参数变化即视为新命令。
-- `web-search` 按配置调用 DeepSeek Search API 或 AnySearch，费用规则以对应服务商为准；查询内容由模型构造并发送给该服务，请按隐私策略使用。限额与凭据见 [web-search](#web-search)。
+- `web-search` 按配置调用 DeepSeek Search API、AnySearch 或可选的 xAI (X Search)（及自定义 `driver` 实例），费用规则以对应服务商为准；查询内容由模型构造并发送给该服务，请按隐私策略使用。限额与凭据见 [web-search](#web-search)。
 - 规则文件中的扩展清单来自作者本机环境；如果只安装本仓库的十个扩展，应按实际安装情况维护清单。

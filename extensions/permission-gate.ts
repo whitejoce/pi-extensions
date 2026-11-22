@@ -3,7 +3,7 @@ import { createShellAuthorizer } from "./permission-gate/authorization.js";
 import { detectSensitiveGlob, sensitivePathLabel } from "./permission-gate/policy.js";
 
 function blockSensitive(reason: string) {
-  return { block: true as const, reason };
+  return { block: true as const, reason: reason + ". Not executed. Do not retry through another tool; request a permitted source from the user." };
 }
 
 function hasStringProperty<K extends string>(value: unknown, key: K): value is Record<K, string> {
@@ -69,6 +69,6 @@ export default function (pi: ExtensionAPI) {
       signal: ctx.signal, toolName: event.toolName, callId: event.toolCallId,
       audit: (type, data) => pi.appendEntry(type, data),
     });
-    return reason ? blockSensitive(reason) : undefined;
+    return reason ? { block: true as const, reason } : undefined;
   });
 }

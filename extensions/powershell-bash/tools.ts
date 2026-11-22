@@ -1,7 +1,7 @@
 import { Type } from "typebox";
 import { createBashToolDefinition, createPowerShellToolDefinition, DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, type ExtensionAPI, type AgentToolResult } from "@earendil-works/pi-coding-agent";
 import { createPowerShellOperations } from "./operations.js";
-import { executionSchema, executionText, type ExecutionState } from "../run-script/execution.js";
+import { executionSchema, compactExecutionText, type ExecutionState } from "../run-script/execution.js";
 import type { ExecOutcome } from "../run-script/process.js";
 import { executionObserver } from "../shared/harness-diagnostics.js";
 
@@ -16,12 +16,23 @@ export function observedShell(cwd: string, name: "bash" | "powershell", pi: Exte
       let state: ExecutionState | undefined;
       let outcome: ExecOutcome | undefined;
       const record = executionObserver(pi, ctx, name, id);
-      const withState = <T extends { content: AgentToolResult<unknown>["content"]; details?: unknown; structuredContent?: unknown }>(result: T) => state ? {
-        ...result,
-        content: [...result.content, { type: "text" as const, text: executionText(state) }],
-        details: { ...(result.details as object | undefined), execution: state },
-        ...(result.structuredContent ? { structuredContent: { ...result.structuredContent as object, execution: state } } : {}),
-      } : result;
+      const withState = <T extends { content: AgentToolResult<unknown>["content"]; details?: unknown; structuredContent?: unknown }>(result: T, final = false) => {
+        if (!state) return result;
+        // Native nonzero results already carry an exit-code suffix. Replace only
+        // that adapter-added suffix; retain all actual command output.
+        const nativeStatus = final && state.status === "exited" && typeof state.exitCode === "number" && state.exitCode !== 0
+          ? `Command exited with code ${state.exitCode}` : undefined;
+        const suffix = `\n\n${nativeStatus}`;
+        const content = result.content.map(part => part.type === "text" && nativeStatus
+          ? { ...part, text: part.text === nativeStatus ? "" : part.text.endsWith(suffix) ? part.text.slice(0, -suffix.length) : part.text }
+          : part).filter(part => part.type !== "text" || part.text !== "");
+        return {
+          ...result,
+          content: [...content, { type: "text" as const, text: compactExecutionText(state) }],
+          details: { ...(result.details as object | undefined), execution: state },
+          ...(result.structuredContent ? { structuredContent: { ...result.structuredContent as object, execution: state } } : {}),
+        };
+      };
       const operations = createPowerShellOperations(value => {
         state = value; record(value);
         if (!signal?.aborted) onUpdate?.(withState({ content: [], details: {} }));
@@ -29,7 +40,7 @@ export function observedShell(cwd: string, name: "bash" | "powershell", pi: Exte
       const native = factory(ctx?.cwd ?? cwd, { operations });
       try {
         const result = await native.execute(id, input, signal, value => onUpdate?.(withState(value)), ctx);
-        return withState(result);
+        return withState(result, true);
       } catch (error) {
         // Keep Pi cancellation semantics; the terminal state is already in the session audit.
         if (signal?.aborted || !state || !outcome) throw error;

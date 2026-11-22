@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { registerHarnessDiagnostics, executionObserver, toolAvailability } from "../shared/harness-diagnostics.js";
+import { registerHarnessDiagnostics, executionObserver, executionGuidelines, toolAvailability } from "../shared/harness-diagnostics.js";
 import type { ExecutionState } from "../run-script/execution.js";
 
 const handlers = new Map<string, Array<(...args: any[]) => any>>();
@@ -26,8 +26,9 @@ let prompt = (await emit("before_agent_start", { systemPrompt: "original" })).sy
 assert.match(prompt, /^original/);
 assert.match(prompt, /run-script registered=false, active=false, nested=false/);
 assert.match(prompt, /explicitly syntax-check/);
-assert.match(prompt, /Immediately save \$LASTEXITCODE/);
-assert.match(prompt, /accept only the exit codes documented/);
+assert.doesNotMatch(prompt, /LASTEXITCODE|Cleanup|Format-Table/);
+assert.match(executionGuidelines.join("\n"), /immediately save \$LASTEXITCODE/);
+assert.match(executionGuidelines.join("\n"), /accept only documented exit codes/);
 assert.equal(entries.length, 1);
 await emit("before_agent_start", { systemPrompt: "original" });
 assert.equal(entries.length, 1, "identical tool snapshots are deduplicated");

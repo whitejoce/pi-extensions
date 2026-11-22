@@ -45,7 +45,8 @@ try {
     assert.match(output.content[0].text, /中文/);
     assert.match(output.content[0].text, /Core/);
     assert.equal(output.structuredContent.execution.status, "exited");
-    assert.match(output.content.at(-1).text, /exited \(success, exit code 0\)/);
+    assert.match(output.content.at(-1).text, /^exit 0 · /);
+    assert.doesNotMatch(output.content.at(-1).text, /owner PID|started|Cleanup|Output log|Elevated/);
     validateToolArguments({ name: "result", description: "native result", parameters: tool.outputSchema },
       { type: "toolCall", id: "result", name: "result", arguments: output.structuredContent });
     await assert.rejects(() => tool.execute("legacy", { command: "if ($false) { powershell.exe -NoProfile }" }), /blocked/);
@@ -53,8 +54,13 @@ try {
     assert.equal(failure.isError, true, "Pi reports the nonzero exit as an error result");
     assert.match(failure.content[0].text, /expected-failure/);
     assert.doesNotMatch(failure.content[0].text, /\nmust-not-run\s*\n/);
-    assert.match(failure.content.at(-1).text, /exited \(failure, exit code 1\)/);
+    assert.match(failure.content.at(-1).text, /^exit 1 · /);
+    assert.doesNotMatch(failure.content[0].text, /Command exited with code/);
     assert.doesNotMatch(failure.content.at(-1).text, /timeout|Cancellation/);
+    const noOutput = await tool.execute("empty-failure", { command: "exit 7" });
+    assert.equal(noOutput.isError, true);
+    assert.match(noOutput.content.at(-1).text, /^exit 7 · /);
+    assert.doesNotMatch(noOutput.content.map((part: any) => part.text).join("\n"), /Command exited with code/);
     // Native exit handling is explicit: preserve intentional probes while preventing masked failures.
     const masked = await tool.execute("native-masked", { command: "node -e 'process.exit(7)'\nWrite-Output 'after-native-failure'" });
     assert.notEqual(masked.isError, true, "later successful statements can mask a native failure; no blanket fail-fast is enabled");
@@ -63,7 +69,7 @@ try {
       "node -e 'process.exit(7)'\n$nativeExitCode = $LASTEXITCODE\nif ($nativeExitCode -ne 0) { exit $nativeExitCode }\nWrite-Output 'must-not-run'" });
     assert.equal(propagated.isError, true);
     assert.equal(propagated.structuredContent.execution.exitCode, 7);
-    assert.match(propagated.content.at(-1).text, /exited \(failure, exit code 7\)/);
+    assert.match(propagated.content.at(-1).text, /^exit 7 · /);
     assert.doesNotMatch(propagated.content.map((c: any) => c.text).join("\n"), /must-not-run|timeout|Cancellation/);
     const accepted = await tool.execute("native-accepted", { command:
       "node -e 'process.exit(1)'\n$nativeExitCode = $LASTEXITCODE\nif ($nativeExitCode -notin @(0, 1)) { exit $nativeExitCode }\nWrite-Output 'expected-no-match'\nexit 0" });

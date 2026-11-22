@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "routing": { "mode": "auto", "order": ["deepseek", "anysearch"], "single": "deepseek", "recovery": "stop" },
+  "providers": {
+    "deepseek": {
+      "enabled": true,
+      "searchCount": 5,
+      "baseUrl": "https://api.deepseek.com",
+      "auth": { "source": "pi", "providerId": "deepseek" }
+    },
+    "anysearch": {
+      "enabled": true,
+      "baseUrl": "https://api.anysearch.com",
+      "auth": { "source": "web-search", "credentialId": "anysearch" },
+      "plan": { "tier": "free" }
+    }
+  }
+}
