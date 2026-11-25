@@ -112,10 +112,10 @@ assert.doesNotMatch(undecided.structuredContent.error, /current state|State revi
 assert.equal(denied.isError, true); assert.equal(denied.structuredContent.ok, false);
 validateToolArguments({ name: "output", parameters: tools.get("web_search").outputSchema } as any, { name: "output", arguments: denied.structuredContent } as any);
 const prompt = events.get("before_agent_start")!({ systemPrompt: "base" }).systemPrompt;
-assert.match(prompt, /Mode: Auto/); assert.match(prompt, /Available providers.*deepseek, anysearch/);
-assert.match(prompt, /State revision:/); assert.doesNotMatch(prompt, /Pass route_revision|Web Search routing:/);
+assert.match(prompt, /Mode: Auto/); assert.match(prompt, /Available: deepseek, anysearch/);
+assert.match(prompt, /rev \d+, informational only/); assert.doesNotMatch(prompt, /Pass route_revision|Web Search routing:/);
 assert.match(prompt, /provider is required when multiple providers are available/);
-assert.match(prompt, /Run one web_search at a time/); assert.match(prompt, /another agent turn/i);
+assert.match(prompt, /run one web_search at a time/i); assert.match(prompt, /another agent turn/i);
 assert.equal(tools.get("web_search").parameters.properties.providers, undefined);
 assert.ok(tools.get("web_search").parameters.properties.provider);
 for (const name of ["web_search", "web_fetch"]) assert.equal(tools.get(name).parameters.properties.route_revision, undefined);
@@ -278,6 +278,9 @@ try {
             output: [{ type: "message", content: [{ type: "output_text", text: "Thread details", annotations: [{ type: "url_citation", url: "https://x.com/earendil_works/status/1", title: "Release thread" }] }] }],
           });
         }
+        if (u.includes("api.deepseek.com/v1/tools/fetch")) {
+          return Response.json({ error: { message: "failed to fetch URL" } }, { status: 404 });
+        }
         return Response.json(u.includes("deepseek") ? deep("std") : any());
       }) as typeof fetch,
     });
@@ -285,10 +288,12 @@ try {
     assert.equal((await customClient.search("hk route")).provider, "deepseek_hk");
     assert.ok(seenUrls.at(-1)!.startsWith("https://hk.example/v1/tools/search"));
 
-    // 402 marks provider health as quota_exhausted; testConnection recovers health to healthy.
+    // 402 marks provider health as quota_exhausted (reflected in routingDescription); testConnection recovers health to healthy.
     return402 = true;
     await assert.rejects(customClient.search("quota test", 5, undefined, { provider: "deepseek_hk" }), /402/);
     assert.equal(customClient.providerHealth("deepseek_hk").status, "quota_exhausted");
+    assert.match(customClient.routingDescription(), /deepseek_hk \(DeepSeek HK\) \[quota_exhausted\]/);
+    assert.doesNotMatch(customClient.routingDescription({ xSearchRegistered: false }), /Deferred tools: x_search/);
     return402 = false;
     const probe = await customClient.testConnection("deepseek_hk");
     assert.equal(probe.ok, true);
@@ -330,6 +335,16 @@ try {
     assert.equal(anyToolRes.structuredContent.results[0].snippet, "");
     const anyExpanded = regTools.get("web_search").renderResult(anyToolRes, { expanded: true, isPartial: false }, { fg: (_c: string, s: string) => s, bold: (s: string) => s }).render(96).join("\n");
     assert.match(anyExpanded, /\n│    example\.com\n/);
+
+    // web_fetch error uses web_fetch prefix (no duplicate status) and suggests another provider in Auto mode.
+    const fetchErr = await regTools.get("web_fetch").execute("f404", { url: "https://huggingface.co/moonshotai/Kimi-K3.1-Pro" }, undefined, undefined, {});
+    assert.equal(fetchErr.isError, true);
+    assert.equal(fetchErr.structuredContent.ok, false);
+    assert.match(fetchErr.content[0].text, /^web_fetch failed via deepseek:/);
+    assert.doesNotMatch(fetchErr.content[0].text, /web-search failed|\(status 404\).*\(HTTP 404\)/);
+    assert.match(fetchErr.content[0].text, /provider="anysearch"/);
+    const fetchCallText = regTools.get("web_fetch").renderCall({ url: "https://example.com", provider: "anysearch" }, { fg: (_c: string, s: string) => s, bold: (s: string) => s }).render(96).join("\n");
+    assert.match(fetchCallText, /web_fetch AnySearch https:\/\/example\.com/);
 
     // Selective staged TUI SearchSession: custom domains + structured params + Space toggle + flush on close.
     const flushed: string[] = [];

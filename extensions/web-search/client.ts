@@ -230,19 +230,29 @@ export class SearchClient {
     };
   }
 
-  routingDescription(): string {
+  routingDescription(opts: { xSearchRegistered?: boolean } = {}): string {
     const available = this.availableProviders;
     const mode = this.policy.mode[0].toUpperCase() + this.policy.mode.slice(1);
     const availableFormatted = available.map(id => {
       const meta = this.providerMeta(id);
-      return id === "deepseek" || id === "anysearch" ? id : `${id} (${meta.label})`;
+      const base = id === "deepseek" || id === "anysearch" ? id : `${id} (${meta.label})`;
+      const health = this.providerHealth(id);
+      return health.status === "healthy" ? base : `${base} [${health.status}]`;
     });
-    const head = `Web Search — current state\nMode: ${mode}\nState revision: ${this.routeEpoch}\nAvailable providers (local configuration; not remotely verified): ${availableFormatted.join(", ") || "none"}`;
-    const choice = routingContract(this.policy, available);
-    const deferredHint = this.hasCapability("x_search")
-      ? "\nDedicated deferred tools (discoverable via tool_search): x_search (X/Twitter posts, handles, threads)."
-      : "";
-    return `${head}\n${choice}\nRecovery: ${this.policy.mode === "fixed" ? "stop" : this.policy.recovery === "next" ? "try the next allowed provider after recoverable service failures; never downgrade specialized searches" : "stop on failure"}.${deferredHint}\nThis state supersedes earlier Web Search state. Revision tracks applied configuration changes, not tool versions; it is informational and is not a tool argument. ${!available.length ? "No provider is usable; ask the user to configure it, do not inspect credential files." : ""}`;
+    const recovery = this.policy.mode === "fixed" ? "stop" : this.policy.recovery === "next" ? "next (auto-failover on recoverable service errors)" : "stop";
+    const lines = [
+      `Web Search — current state (rev ${this.routeEpoch}, informational only)`,
+      `Mode: ${mode} | Available: ${availableFormatted.join(", ") || "none"} | Recovery: ${recovery}`,
+      routingContract(this.policy, available),
+    ];
+    const showXSearch = opts.xSearchRegistered ?? this.hasCapability("x_search");
+    if (showXSearch) {
+      lines.push("Deferred tools: x_search (discover via tool_search for X/Twitter posts, handles, threads).");
+    }
+    if (!available.length) {
+      lines.push("No provider is usable; ask the user to configure web_search.json without inspecting credential files.");
+    }
+    return lines.join("\n");
   }
 
   private mode: ProviderMode | (string & {}) | "invalid" = "invalid";

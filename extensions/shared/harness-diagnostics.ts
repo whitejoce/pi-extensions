@@ -84,11 +84,12 @@ export function registerHarnessDiagnostics(pi: ExtensionAPI): void {
       catch { ctx.ui.notify("工具可用性快照写入失败。", "warning"); }
     }
     const tool = tools.find(t => t.name === "run-script");
-    return { systemPrompt: event.systemPrompt + "\n\nHarness tool availability for this turn: run-script " +
-      `registered=${!!tool}, active=${tool?.active ?? false}, nested=${tool?.callable ?? false}. ` +
-      "Do not infer tool availability from old conversation text. Use run-script when directly available; nested access requires a callable gateway. " +
-      "If unavailable, use the write tool to save a script, explicitly syntax-check it with the selected interpreter, then execute it by file path. " +
-      "If the required file or shell tools are also unavailable, report the limitation instead of inventing an interface. " +
-      "Do not inline a complex script or enable restricted tools as a workaround." };
+    const fallback = tool?.active
+      ? ""
+      : " If unavailable, save complex scripts with write, explicitly syntax-check them, and run by file path (do not inline).";
+    return {
+      systemPrompt: event.systemPrompt +
+        `\n\nHarness (this turn): run-script registered=${!!tool}, active=${tool?.active ?? false}, nested=${tool?.callable ?? false}.${fallback}`,
+    };
   });
 }

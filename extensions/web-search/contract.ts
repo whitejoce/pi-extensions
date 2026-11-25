@@ -10,10 +10,10 @@ export function providerChoiceError(providers: string[]): string {
 
 export function routingContract(policy: RoutingPolicy, available: string[]): string {
   if (policy.mode === "fixed") {
-    return `Fixed provider: ${policy.single}. Omit provider; independent, non-duplicate searches may run concurrently (maximum two).`;
+    return `Fixed provider: ${policy.single}. Omit provider; independent, non-duplicate searches may run concurrently (max 2).`;
   }
   if (available.length <= 1) {
     return `Only ${available[0] ?? "no provider"} is available; provider may be omitted. Run one web_search at a time.`;
   }
-  return "provider is required when multiple providers are available and names exactly one source. Run one web_search at a time. Inspect the result before refining or switching. Cross-checking uses separate sequential calls; semantic replanning requires another agent turn.";
+  return "provider is required when multiple providers are available (one source per call; run one web_search at a time; semantic replanning requires another agent turn).";
 }

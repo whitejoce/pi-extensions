@@ -239,17 +239,27 @@ export function searchContent(details: SearchDetails): string {
   for (const [i, r] of details.results.entries()) {
     const site = siteOf(r);
     const date = fmtDate(r.date);
-    const mirror = details.mirrors[i] ? ` (mirror of #${details.mirrors[i]})` : "";
+    const mirrorIdx = details.mirrors[i];
+    const mirror = mirrorIdx ? ` (mirror of #${mirrorIdx})` : "";
     const summary = cleanTroff(r.summary);
     const shortened = summary.length > MODEL_SUMMARY_CHARS || r.summary_truncated;
     const score = r.rerank_score === null && r.authority === null ? "" :
       `[${r.rerank_score?.toFixed(2) ?? "N/A"}/${r.authority ?? "N/A"}] `;
-    lines.push(
-      `${i + 1}. ${score}${r.title} — ${site}${date ? ` · ${date}` : ""}${mirror}${r.providers?.length ? ` · sources: ${r.providers.join(", ")}` : ""}`,
-      `   ${r.url}`,
-      `   ${summary.slice(0, MODEL_SUMMARY_CHARS)}${shortened ? " … [summary truncated; use web_fetch]" : ""}`,
-      "",
-    );
+    if (mirrorIdx) {
+      lines.push(
+        `${i + 1}. ${score}${r.title} — ${site}${date ? ` · ${date}` : ""}${mirror}${r.providers?.length ? ` · sources: ${r.providers.join(", ")}` : ""}`,
+        `   ${r.url}`,
+        `   [same content as #${mirrorIdx}; summary omitted]`,
+        "",
+      );
+    } else {
+      lines.push(
+        `${i + 1}. ${score}${r.title} — ${site}${date ? ` · ${date}` : ""}${r.providers?.length ? ` · sources: ${r.providers.join(", ")}` : ""}`,
+        `   ${r.url}`,
+        `   ${summary.slice(0, MODEL_SUMMARY_CHARS)}${shortened ? " … [summary truncated; use web_fetch]" : ""}`,
+        "",
+      );
+    }
   }
   lines.push("Use web_fetch(url) to read the full page when a summary is not enough.");
   return lines.join("\n");

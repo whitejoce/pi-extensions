@@ -266,8 +266,10 @@ try {
   const text = searchContent(details);
   assert.ok(text.includes("[1.50/3] exec(3) — Linux manual page — man7.org · 2026-09-08"));
   assert.ok(text.includes("(mirror of #1)"));
+  assert.ok(text.includes("https://d.org/x"));
+  assert.ok(text.includes("[same content as #1; summary omitted]"));
+  assert.equal(text.split("The exec() family").length - 1, 1, "mirror entry omits repeated summary");
   assert.ok(text.includes("web_fetch(url)"));
-  assert.ok(text.includes("The exec() family"));
 
   const empty = searchContent({ ...details, results: [] });
   assert.ok(empty.includes("no results"));
