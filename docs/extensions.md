@@ -131,6 +131,24 @@
 - 扩展选择保存在 Pi 原生全局或项目 `settings.json`；保存前验证原生配置能表达所选状态且不改变其他扩展，保留其他配置及包资源筛选。配置损坏、外部冲突或无法表达的宽泛筛选会报错。两类文件分别写入，部分失败会保留未保存草稿、提示已保存部分需重载，不回滚或自动重试；重载失败后可执行 `/reload` 或重启 Pi。
 - 新管理器要求 Pi 1.4.0。旧 Mode Default/Auto、Save to 及自动补工具逻辑已移除；工具恢复和启用由 Pi 原生处理。旧 `plugin-manager.json` 保留但不再读取或写入，包括损坏的旧文件。列表表示原生配置选择，不是加载成功或工具启用的证明。
 
+## pi-ssh
+
+文件：[`extensions/pi-ssh.ts`](../extensions/pi-ssh.ts)（核心模块位于 `extensions/ssh/`）
+
+- 轻量、上下文感知的 SSH 执行与 SFTP 文件传输运行时，基于单连接多路复用通道（原生支持 Windows，不依赖 OpenSSH `ControlMaster`），`ssh2` 仅在首次建立 SSH 连接时按需加载。
+- 注册四个工具并附带结构化 Code Mode `outputSchema`：
+  - `ssh_exec`：在远程主机执行命令，自动管理连接池、显式 `cwd` 包装、连接与执行超时收敛、ANSI 清洗与头尾截断。
+  - `ssh_output`：分页读取超预算命令保存在权限受限临时日志（`0600`）中的完整输出。
+  - `ssh_upload` / `ssh_download`：复用同一 SSH 连接通过 SFTP 上传或下载单文件与递归目录，支持 `~/`、主机默认 `cwd`、路径穿越/符号链接防护与 `requireApproval` 审批。
+- **上下文输出预算**：单次调用默认 8 KiB、单轮累计默认 32 KiB（`turn_start` 自动重置），UTF-8 安全头尾截断；干净 `exit 0` 且无输出时返回极简摘要。
+- **主机授权边界与提示词隐私**：默认 `connectPolicy: "authorized-only"`，模型仅能访问本会话已显式授权的主机（`pi --ssh <host>`、`/ssh use <host>`、`ssh.json` 的 `defaultHost` 或 `hosts.<alias>.autoAuthorize: true`），未授权主机直接快速返回 `status: "denied"`；同时仅把已授权主机写入系统提示词，不向模型暴露整个 `~/.ssh/config`。亦支持 `"prompt"`（首次连接交互确认）和 `"any"`。
+- **认证、主机密钥校验与重连语义**：
+  - 复用 `~/.ssh/config`（含 `Include`、`ssh -G` 与纯 TS 回退解析）、Windows OpenSSH Agent 管道 / `SSH_AUTH_SOCK`、多私钥与 `ProxyJump` 跳板机。
+  - 解析 OpenSSH `known_hosts`（明文、`[host]:port`、通配符、哈希 `|1|...`、`@revoked`），对密钥不匹配一律硬拒绝（防 MITM），支持 `strictHostKeyChecking`: `"ask"` / `"accept-new"` / `"yes"` / `"no"`。
+  - 支持交互式密码、`keyboard-interactive` 与加密私钥口令弹窗，凭据仅保存在当前会话内存（绝不落盘），在 `/ssh disconnect`、服务端拒绝或会话退出时清除；远端断连或调用取消时自动关闭等待中的交互弹窗。
+  - 握手前的瞬时错误与执行前失效通道最多透明重试一次；命令执行或文件传输中途断连**绝不自动重试**，返回 `status: "connection_lost"` 让模型先确认远端状态。区分意外断网（保留授权便于自动重连）与人工 `/ssh disconnect`（立即关闭连接、清理缓存凭据并撤销授权）。
+- **人工命令与配置**：`/ssh`（交互式主机选择器）、`/ssh use <host>`（或 `/ssh <host>`）、`/ssh list`、`/ssh status`、`/ssh disconnect [host]`、`/ssh local`、`/ssh reload`，以及 CLI 参数 `pi --ssh <host>`。可选配置文件位于 `~/.pi/agent/ssh.json`（全局）与 `<project>/.pi/ssh.json`（项目覆盖）。
+
 ## pi-upgrade-review 技能
 
 文件：[`skills/pi-upgrade-review/SKILL.md`](../skills/pi-upgrade-review/SKILL.md)
@@ -150,7 +168,7 @@
 
 文件：[`extensions/AGENTS.md`](../extensions/AGENTS.md)
 
-- 只适用于本仓库 `extensions/` 目录的精简规则文件，记录十个扩展的范围、修改约束和验证方式。
+- 只适用于本仓库 `extensions/` 目录的精简规则文件，记录十一个扩展的范围、修改约束和验证方式。
 
 ## 行为边界
 
@@ -162,4 +180,5 @@
 - `notify-dot` 的前台探测仅在 Windows Terminal 下生效，其他终端依赖焦点报告（如支持）与按键启发式；标记在用户离开时提示，收到返回标签的焦点报告即可清除，未收到报告时仍可通过输入清除。
 - `permission-gate` 是启发式策略而非沙箱：动态拼接、混淆或未覆盖的危险命令不保证被拦；白名单按命令哈希匹配，参数变化即视为新命令。
 - `web-search` 按配置调用 DeepSeek Search API、AnySearch 或可选的 xAI (X Search)（及自定义 `driver` 实例），费用规则以对应服务商为准；查询内容由模型构造并发送给该服务，请按隐私策略使用。限额与凭据见 [web-search](#web-search)。
-- 规则文件中的扩展清单来自作者本机环境；如果只安装本仓库的十个扩展，应按实际安装情况维护清单。
+- `pi-ssh` 默认仅允许模型访问本会话显式授权的主机（`connectPolicy: "authorized-only"`），密码与私钥口令仅作会话内内存缓存并在 `/ssh disconnect` 或会话结束时清除；命令/传输中途断连不自动重试，需要人工或模型先核查远端状态。
+- 规则文件中的扩展清单来自作者本机环境；如果只安装本仓库的十一个扩展，应按实际安装情况维护清单。

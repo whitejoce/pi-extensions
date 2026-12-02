@@ -32,7 +32,7 @@ try {
 
   const manifest = JSON.parse(readFileSync(join(relocated, "package.json"), "utf8"));
   const expected = manifest.pi.extensions.map((entry: string) => resolve(relocated, entry)).sort();
-  assert.equal(expected.length, 10);
+  assert.equal(expected.length, 11);
   const manager = new DefaultPackageManager({
     cwd, agentDir, settingsManager: SettingsManager.inMemory({ packages: [relocated] }),
   });
@@ -50,12 +50,17 @@ try {
     assert.ok(existsSync(join(skillDirectory, "references", reference)), "skill references survive relocation");
   }
   const paths = resources.extensions.filter((entry) => entry.enabled).map((entry) => entry.path).sort();
-  assert.deepEqual(paths, expected, "Pi loads exactly the ten declared entries, excluding helpers and tests");
+  assert.deepEqual(paths, expected, "Pi loads exactly the eleven declared entries, excluding helpers and tests");
   const loaded = await discoverAndLoadExtensions(paths, cwd, agentDir);
   assert.deepEqual(loaded.errors, []);
-  assert.equal(loaded.extensions.length, 10, "all package-relative imports load after relocation");
+  assert.equal(loaded.extensions.length, 11, "all package-relative imports load after relocation");
   const plugins = loaded.extensions.find((entry) => basename(entry.path) === "plugin-manager.ts");
   assert.ok(plugins?.commands.has("plugins"), "the relocated package registers /plugins");
+  const piSsh = loaded.extensions.find((entry) => basename(entry.path) === "pi-ssh.ts");
+  assert.ok(piSsh?.commands.has("ssh"), "the relocated package registers /ssh");
+  for (const tool of ["ssh_exec", "ssh_output", "ssh_upload", "ssh_download"]) {
+    assert.ok(piSsh?.tools.has(tool), `the relocated package registers ${tool}`);
+  }
 
   if (process.platform === "win32") {
     const native = createRequire(import.meta.url)("node:child_process") as typeof import("node:child_process");

@@ -16,9 +16,13 @@
       "./extensions/permission-gate.ts",
       "./extensions/web-search.ts",
       "./extensions/write-transforms.ts",
-      "./extensions/plugin-manager.ts"
+      "./extensions/plugin-manager.ts",
+      "./extensions/pi-ssh.ts"
     ],
     "skills": ["./skills/pi-upgrade-review"]
+  },
+  "dependencies": {
+    "ssh2": "^1.16.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",

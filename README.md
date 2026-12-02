@@ -1,6 +1,6 @@
 # My Pi Extensions
 
-面向 [Pi](https://github.com/earendil-works/pi) 的十个扩展、一个升级审查技能，以及 `~/.pi/agent/AGENTS.md` 规则文件的整理归档。
+面向 [Pi](https://github.com/earendil-works/pi) 的十一个扩展、一个升级审查技能，以及 `~/.pi/agent/AGENTS.md` 规则文件的整理归档。
 
 ## 包含内容
 
@@ -16,6 +16,7 @@
 | `web-search` | 支持 DeepSeek / AnySearch / 可选 xAI (X Search) 与自定义 driver 实例；提供 `/websearch` 多页管理工作区、Auto/Fixed 路由、网页分页、能力发现及按需延迟暴露的 `x_search`。 |
 | `write-transforms` | 增强 `read/edit/write`：读取版本约束、保守匹配与写后校验。 |
 | `plugin-manager` | `/plugins` 管理 Global/Project 扩展开关，保存后应用原生重载。 |
+| `pi-ssh` | 轻量、上下文感知的 SSH 执行与 SFTP 传输运行时，提供 `/ssh`、`--ssh` 及 `ssh_exec` / `ssh_output` / `ssh_upload` / `ssh_download`。 |
 
 各扩展的详细用法、配置、费用与行为边界见 [扩展详细说明](docs/extensions.md)。搜索渠道扩展开发见 [Provider 适配器架构](docs/search-providers.md)。
 
@@ -23,7 +24,7 @@
 
 ## 安装与更新
 
-前置要求：Pi 1.6.0 或更新版本、Node.js、Git、PowerShell 7；`notify-dot` 的前台探测仅在 Windows Terminal 下生效。
+前置要求：Pi 1.7.0 或更新版本、Node.js、Git、PowerShell 7；`notify-dot` 的前台探测仅在 Windows Terminal 下生效。
 
 首次安装，在终端执行：
 
@@ -31,7 +32,7 @@
 pi install git:github.com/whitejoce/pi-extensions
 ```
 
-Pi 会记录包来源并发现清单中的十个扩展与一个技能。使用 `pi list` 查看安装记录，`pi config` 选择资源，或在会话内用 `/plugins` 管理扩展选择。
+Pi 会记录包来源、安装 `package.json` 声明的运行依赖（如 `pi-ssh` 使用的 `ssh2`），并发现清单中的十一个扩展与一个技能。使用 `pi list` 查看安装记录，`pi config` 选择资源，或在会话内用 `/plugins` 管理扩展选择。
 
 `write-transforms` 要求 edit 前读取当前文件版本、覆盖 write 前完整读取；Shell 和脚本访问不经过这层约束。具体规则见 [文件修改约束](docs/extensions.md#write-transforms)。
 
@@ -43,7 +44,7 @@ pi update git:github.com/whitejoce/pi-extensions
 
 `pi update --extensions` 可更新所有已安装的扩展包；单独 `pi update` 更新的是 Pi 本身。安装或更新后，在已打开的 Pi 中执行 `/reload`，或重启 Pi。
 
-搜索的个人配置保存在 `~/.pi/agent/web_search.json` 与 `~/.pi/agent/web_search_auth.json`（也可直接复用 Pi `auth.json` 中的凭据引用），详见 [web-search 配置](docs/extensions.md#web-search) 与 [web-search 详细说明](extensions/web-search/README.md)。配置与包代码分开，更新无需重新填写密钥。`agent/AGENTS.md` 是供审阅的规则归档，包安装不会覆盖个人规则文件。
+搜索的个人配置保存在 `~/.pi/agent/web_search.json` 与 `~/.pi/agent/web_search_auth.json`（也可直接复用 Pi `auth.json` 中的凭据引用），详见 [web-search 配置](docs/extensions.md#web-search) 与 [web-search 详细说明](extensions/web-search/README.md)。`pi-ssh` 直接复用 `~/.ssh/config`，可选的策略覆盖保存在 `~/.pi/agent/ssh.json` 与 `<project>/.pi/ssh.json`，详见 [pi-ssh 说明](docs/extensions.md#pi-ssh)。配置与包代码分开，更新无需重新填写密钥。`agent/AGENTS.md` 是供审阅的规则归档，包安装不会覆盖个人规则文件。
 
 从手动复制方式迁移，或继续手动安装，见 [安装与迁移](docs/extensions.md#安装与迁移)。
 
@@ -64,6 +65,13 @@ pi update git:github.com/whitejoce/pi-extensions
 /plugins
 /plugins status
 /plugins reload
+/ssh
+/ssh use <host>
+/ssh list
+/ssh status
+/ssh disconnect [host]
+/ssh local
+/ssh reload
 /skill:pi-upgrade-review [可选升级区间或关注范围]
 ```
 
@@ -72,6 +80,7 @@ pi update git:github.com/whitejoce/pi-extensions
 - `/n` 带名字时直接设置，单独执行时调用当前模型生成名称。
 - `/websearch` 无参数或 `status` 在 TUI 中打开多页工作区（`Overview | Search | DeepSeek | AnySearch | xAI (X Search)` 及自定义实例），支持 Auto/Fixed 路由、优先级轮转、失败恢复策略、连接测试 `[T]`、AnySearch 能力发现与 `Space` 分批暂存上下文；带查询时直接搜索。模型与 codemode 使用 `web_search`、`web_fetch`、`web_search_capabilities`（以及启用 `xAI (X Search)` 时延迟暴露的 `x_search`）。配置与凭据通过 `web_search.json` / `web_search_auth.json` 管理，不再读取旧 `.env` 文件。
 - `/plugins` 在一张表中编辑 Global 默认与 Project 覆盖，Ctrl+R 恢复继承，Ctrl+S 保存两列并关闭界面、重载资源。工具启用由 Pi 原生处理，详见 [扩展管理](docs/extensions.md#plugin-manager)。
+- `/ssh` 在 TUI 中选择或切换默认远程主机（亦支持启动参数 `pi --ssh <host>`），复用 `~/.ssh/config` 与单连接多路复用通道，为模型提供 `ssh_exec`、`ssh_output`、`ssh_upload`、`ssh_download`。默认策略为 `authorized-only`：仅本会话显式授权的主机会暴露给模型并允许访问；`/ssh disconnect` 立即断开连接、清理内存凭据缓存并撤销授权。
 - `/skill:pi-upgrade-review` 读取本地升级记录、核对当前扩展与公开 API，并运行适用的现有离线检查；报告默认归档到实际 Pi agent 目录的 `docs/pi-upgrade-reviews/`，与包代码分开。
 
 摘要生成、自动命名和搜索可能产生费用，并向对应模型或搜索服务发送内容。计费、缓存和取消方式见 [扩展详细说明](docs/extensions.md)。
@@ -98,6 +107,7 @@ pi update git:github.com/whitejoce/pi-extensions
 8. 执行 `/websearch status` 确认计费与当日额度显示；执行一次 `/websearch <query>`，确认覆盖层出结果且 Esc 可取消。重复查询、继续读取缓存网页的后续分页，确认不再计费。
 9. 在测试文件上确认未 read 的 edit 被拒绝、局部 read 后可 edit、覆盖 write 需要完整读取；外部改动后应要求重新 read。
 10. 打开 `/plugins`，人工检查 Global/Project 单元格、搜索、继承说明和配色；修改后按 Ctrl+S，确认界面关闭并完成重载。未信任项目的 Project 列应只读。
+11. 执行 `/ssh` 或 `/ssh use <host>` 连接一台测试主机，验证状态栏显示、`ssh_exec` 命令执行与 `ssh_upload` / `ssh_download` 文件传输；再执行 `/ssh disconnect`，确认连接关闭且未授权主机调用被拒绝。
 
 `/notifydiag` 的焦点诊断、返回标签时清除标记、`/harness` 提示及 edit 的 diff 展示请人工检查。
 
@@ -105,7 +115,7 @@ pi update git:github.com/whitejoce/pi-extensions
 
 ```text
 pi-extensions/
-├─ extensions/           # 十个扩展入口及支撑模块
+├─ extensions/           # 十一个扩展入口及支撑模块
 │  └─ AGENTS.md          # 扩展清单、模块职责与维护约束
 ├─ docs/
 │  └─ extensions.md      # 详细用法、配置与行为边界
@@ -114,7 +124,7 @@ pi-extensions/
 │  └─ pi-upgrade-review/ # 升级审查技能及参考文档
 ├─ agent/
 │  └─ AGENTS.md          # Pi Agent 规则归档
-├─ package.json          # Pi 包清单，明确十个扩展入口与一个技能
+├─ package.json          # Pi 包清单，明确十一个扩展入口与一个技能
 ├─ .gitignore
 ├─ LICENSE
 └─ README.md
