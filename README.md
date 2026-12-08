@@ -93,6 +93,13 @@ pi update git:github.com/whitejoce/pi-extensions
 .\tests\run.ps1 -PiPackageDir '实际的 Pi 包目录'
 ```
 
+从本地开发源（`D:\Code\pi_ssh` 与 `~/.pi/agent`）单向同步到本发布仓时，可使用白名单同步脚本（默认先预览，绝不反向修改开发源，且自动跳过已做分发适配的文件）：
+
+```powershell
+.\scripts\sync.ps1 -DryRun
+.\scripts\sync.ps1 -Source PiSsh -RunTests
+```
+
 检查不会安装依赖或改写 Pi 配置。
 
 重新加载后，可手动验证：
@@ -119,6 +126,8 @@ pi-extensions/
 │  └─ AGENTS.md          # 扩展清单、模块职责与维护约束
 ├─ docs/
 │  └─ extensions.md      # 详细用法、配置与行为边界
+├─ scripts/
+│  └─ sync.ps1           # 从 ~/.pi/agent 与 pi_ssh 单向白名单同步脚本
 ├─ tests/               # 离线包发现、路径与配置回归
 ├─ skills/
 │  └─ pi-upgrade-review/ # 升级审查技能及参考文档

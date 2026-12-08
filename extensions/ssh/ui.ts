@@ -119,7 +119,7 @@ export function createHostKeyConfirmer(ctx: ExtensionContext): ConfirmHostKeyFn 
 			`Authenticity of host '${info.alias}' (${info.hostname}:${info.port}) cannot be established.\n` +
 				`${info.keyType} key fingerprint is ${info.fingerprint}.\n` +
 				`Trust this host and add it to known_hosts?`,
-			info.signal ? { signal: info.signal } : undefined,
+			{ ...(info.signal ? { signal: info.signal } : {}), blockedKind: "permission" },
 		);
 	};
 }
@@ -130,16 +130,21 @@ export function createAuthPrompter(ctx: ExtensionContext): PromptAuthFn | undefi
 		if (request.signal?.aborted) return undefined;
 		const title = request.prompt;
 		if (request.echo || typeof ctx.ui.custom !== "function") {
-			return ctx.ui.input(
-				title,
-				request.description,
-				request.signal ? { signal: request.signal } : undefined,
-			);
+			return ctx.ui.input(title, request.description, {
+				...(request.signal ? { signal: request.signal } : {}),
+				blockedKind: "auth",
+			});
 		}
 
 		return ctx.ui.custom<string | undefined>(
 			(tui, theme, _keybindings, done) =>
 				new MaskedSecretDialog(title, request.description, theme, tui, done, request.signal),
+			{
+				blocked: {
+					kind: "auth",
+					message: `Waiting for SSH authentication (${request.alias})`,
+				},
+			},
 		);
 	};
 }

@@ -23,6 +23,7 @@ import {
 	formatCredentialHostKey,
 	type ConfirmHostKeyFn,
 	type ConnectFailureReason,
+	type ConnectPhase,
 	type CredentialCache,
 	type ExecResult,
 	type PromptAuthFn,
@@ -91,6 +92,7 @@ export interface RunCommandResponse {
 	output: ProcessedOutput;
 	message?: string;
 	connectReason?: ConnectFailureReason;
+	connectPhase?: ConnectPhase;
 	retryable?: boolean;
 }
 
@@ -133,6 +135,7 @@ export interface TransferFileResponse {
 	truncatedFiles: boolean;
 	message?: string;
 	connectReason?: ConnectFailureReason;
+	connectPhase?: ConnectPhase;
 	retryable?: boolean;
 }
 
@@ -620,6 +623,7 @@ export class SSHRuntime {
 				output: emptyOut,
 				message: err instanceof Error ? err.message : "SSH connection aborted by caller.",
 				connectReason: "aborted",
+				...(err instanceof SshConnectError && err.phase ? { connectPhase: err.phase } : {}),
 				retryable: false,
 			};
 		}
@@ -634,6 +638,7 @@ export class SSHRuntime {
 				output: emptyOut,
 				message: err.message,
 				connectReason: err.reason,
+				...(err.phase ? { connectPhase: err.phase } : {}),
 				retryable: err.retryable,
 			};
 		}
@@ -922,6 +927,7 @@ export class SSHRuntime {
 				truncatedFiles: false,
 				message: err instanceof Error ? err.message : String(err),
 				connectReason: err instanceof SshConnectError ? err.reason : isAborted ? "aborted" : "unknown",
+				...(err instanceof SshConnectError && err.phase ? { connectPhase: err.phase } : {}),
 				retryable: err instanceof SshConnectError ? err.retryable : false,
 			};
 		};

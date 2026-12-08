@@ -139,7 +139,7 @@
 - 注册四个工具并附带结构化 Code Mode `outputSchema`：
   - `ssh_exec`：在远程主机执行命令，自动管理连接池、显式 `cwd` 包装、连接与执行超时收敛、ANSI 清洗与头尾截断。
   - `ssh_output`：分页读取超预算命令保存在权限受限临时日志（`0600`）中的完整输出。
-  - `ssh_upload` / `ssh_download`：复用同一 SSH 连接通过 SFTP 上传或下载单文件与递归目录，支持 `~/`、主机默认 `cwd`、路径穿越/符号链接防护与 `requireApproval` 审批。
+  - `ssh_upload` / `ssh_download`：复用同一 SSH 连接通过 SFTP 上传或下载单文件与递归目录，默认 `overwrite: false`（防止误覆盖），支持 `~/`、主机默认 `cwd`、路径穿越/符号链接防护与 `requireApproval` 审批；若同时启用 `permission-gate`，本地敏感路径（`auth.json`、`.env` 等）同样会被硬拦截。
 - **上下文输出预算**：单次调用默认 8 KiB、单轮累计默认 32 KiB（`turn_start` 自动重置），UTF-8 安全头尾截断；干净 `exit 0` 且无输出时返回极简摘要。
 - **主机授权边界与提示词隐私**：默认 `connectPolicy: "authorized-only"`，模型仅能访问本会话已显式授权的主机（`pi --ssh <host>`、`/ssh use <host>`、`ssh.json` 的 `defaultHost` 或 `hosts.<alias>.autoAuthorize: true`），未授权主机直接快速返回 `status: "denied"`；同时仅把已授权主机写入系统提示词，不向模型暴露整个 `~/.ssh/config`。亦支持 `"prompt"`（首次连接交互确认）和 `"any"`。
 - **认证、主机密钥校验与重连语义**：

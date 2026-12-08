@@ -36,6 +36,22 @@ export default function (pi: ExtensionAPI) {
       return undefined;
     }
 
+    // SSH file transfer tools: hard-block sensitive local paths (no confirmation).
+    if (
+      (event.toolName === "ssh_upload" || event.toolName === "ssh_download") &&
+      hasStringProperty(event.input, "localPath")
+    ) {
+      const localPath = event.input.localPath;
+      const label = sensitivePathLabel(localPath, ctx.cwd);
+      if (label) {
+        if (ctx.hasUI) {
+          ctx.ui.notify(`已拦截对敏感文件的 SSH 传输：${label}`, "warning");
+        }
+        return blockSensitive(`Blocked ${event.toolName} on sensitive local path (${label}): ${localPath}`);
+      }
+      return undefined;
+    }
+
     // Grep: hard-block searches that explicitly target sensitive files via `path` or `glob`.
     // Residual risk: a bare grep over cwd could still surface .env contents; blocking that
     // would make grep unusable, so it is accepted intentionally.

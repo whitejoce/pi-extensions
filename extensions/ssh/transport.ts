@@ -86,18 +86,22 @@ export type ConnectFailureReason =
 	| "network"
 	| "unknown";
 
+export type ConnectPhase = "init" | "jump" | "tcp" | "handshake" | "auth" | "channel";
+
 export class SshConnectError extends Error {
 	readonly reason: ConnectFailureReason;
 	readonly retryable: boolean;
+	readonly phase?: ConnectPhase;
 
 	constructor(
 		message: string,
-		options: { reason: ConnectFailureReason; retryable: boolean; cause?: unknown },
+		options: { reason: ConnectFailureReason; retryable: boolean; phase?: ConnectPhase; cause?: unknown },
 	) {
 		super(message, options.cause !== undefined ? { cause: options.cause } : undefined);
 		this.name = "SshConnectError";
 		this.reason = options.reason;
 		this.retryable = options.retryable;
+		this.phase = options.phase;
 	}
 }
 
@@ -424,7 +428,7 @@ async function loadSsh2(): Promise<Ssh2Module> {
 			ssh2ModulePromise = null;
 			throw new SshConnectError(
 				`Failed to load "ssh2" dependency: ${err instanceof Error ? err.message : String(err)}. Ensure package dependencies are installed.`,
-				{ reason: "unknown", retryable: false, cause: err },
+				{ reason: "unknown", retryable: false, phase: "init", cause: err },
 			);
 		});
 	}
@@ -494,7 +498,10 @@ function isTransientNetworkError(err: Error): boolean {
 	if (code === "ECONNRESET" || code === "EPIPE" || code === "ECONNABORTED") {
 		return true;
 	}
-	return /\b(ECONNRESET|EPIPE|ECONNABORTED|socket hang up|read ECONNRESET)\b/i.test(err.message);
+	return (
+		/\b(ECONNRESET|EPIPE|ECONNABORTED|socket hang up|read ECONNRESET)\b/i.test(err.message) ||
+		/connection lost before handshake|lost before handshake|unexpected eof/i.test(err.message)
+	);
 }
 
 export class Ssh2Transport implements SSHTransport {
@@ -545,6 +552,7 @@ export class Ssh2Transport implements SSHTransport {
 			throw new SshConnectError(`SSH connect to ${host.alias} (${host.hostname}:${host.port}) aborted.`, {
 				reason: "aborted",
 				retryable: false,
+				phase: "init",
 			});
 		}
 
@@ -562,7 +570,7 @@ export class Ssh2Transport implements SSHTransport {
 					if (!this.resolveJumpHost) {
 						throw new SshConnectError(
 							`Host "${host.alias}" requires ProxyJump (${host.proxyJump}), but no jump host resolver is configured.`,
-							{ reason: "unknown", retryable: false },
+							{ reason: "unknown", retryable: false, phase: "jump" },
 						);
 					}
 
@@ -588,6 +596,7 @@ export class Ssh2Transport implements SSHTransport {
 												{
 													reason: "network",
 													retryable: isTransientNetworkError(err),
+													phase: "jump",
 													cause: err,
 												},
 											),
@@ -658,6 +667,7 @@ export class Ssh2Transport implements SSHTransport {
 					new SshConnectError(`SSH connect to ${host.alias} (${host.hostname}:${host.port}) aborted.`, {
 						reason: "aborted",
 						retryable: false,
+						phase: "init",
 					}),
 				);
 				return;
@@ -667,6 +677,7 @@ export class Ssh2Transport implements SSHTransport {
 			const promptAbort = new AbortController();
 
 			let settled = false;
+			let phase: ConnectPhase = sock ? "handshake" : "tcp";
 			let hostKeyRejectReason: string | null = null;
 			let userCancelledAuth = false;
 			let waitingForInteractiveAuth = false;
@@ -696,7 +707,7 @@ export class Ssh2Transport implements SSHTransport {
 					finishReject(
 						new SshConnectError(
 							`SSH connect to ${host.alias} (${host.hostname}:${host.port}) timed out after ${timeoutSecLabel}.`,
-							{ reason: "timeout", retryable: false },
+							{ reason: "timeout", retryable: false, phase },
 						),
 					);
 				}, remainingTimeoutMs);
@@ -720,6 +731,7 @@ export class Ssh2Transport implements SSHTransport {
 					new SshConnectError(`SSH connect to ${host.alias} (${host.hostname}:${host.port}) aborted.`, {
 						reason: "aborted",
 						retryable: false,
+						phase,
 					}),
 				);
 			};
@@ -738,6 +750,9 @@ export class Ssh2Transport implements SSHTransport {
 				if (settled) return;
 				settled = true;
 				cleanupConnect();
+				// Keep a no-op error listener on the dying client so late ssh2 teardown
+				// errors (e.g. "Connection lost before handshake" after ECONNRESET) never
+				// escape as unhandled EventEmitter 'error' exceptions.
 				try {
 					client.end();
 				} catch {
@@ -799,13 +814,14 @@ export class Ssh2Transport implements SSHTransport {
 				return `SSH connect to ${host.alias} (${host.hostname}:${host.port}) failed: ${baseMessage} (${hints.join("; ")}).`;
 			};
 
-			client.once("ready", finishResolve);
-			client.once("error", (err) => {
+			const onConnectError = (err: Error) => {
+				if (settled) return;
 				if (hostKeyRejectReason) {
 					finishReject(
 						new SshConnectError(hostKeyRejectReason, {
 							reason: "host_key_rejected",
 							retryable: false,
+							phase: "handshake",
 							cause: err,
 						}),
 					);
@@ -815,7 +831,7 @@ export class Ssh2Transport implements SSHTransport {
 					finishReject(
 						new SshConnectError(
 							`SSH authentication to ${host.alias} (${host.hostname}:${host.port}) cancelled by user.`,
-							{ reason: "auth_cancelled", retryable: false, cause: err },
+							{ reason: "auth_cancelled", retryable: false, phase: "auth", cause: err },
 						),
 					);
 					return;
@@ -829,29 +845,45 @@ export class Ssh2Transport implements SSHTransport {
 						new SshConnectError(formatAuthFailure(err.message), {
 							reason: "auth_failed",
 							retryable: false,
+							phase: "auth",
 							cause: err,
 						}),
 					);
 					return;
 				}
+				const inferredPhase: ConnectPhase =
+					errWithLevel.level === "client-socket"
+						? "tcp"
+						: errWithLevel.level === "client-ssh" ||
+								errWithLevel.level === "protocol" ||
+								/handshake/i.test(err.message)
+							? "handshake"
+							: phase;
 				finishReject(
 					new SshConnectError(
 						`SSH connect to ${host.alias} (${host.hostname}:${host.port}) failed: ${err.message}`,
 						{
 							reason: "network",
 							retryable: !waitingForInteractiveAuth && isTransientNetworkError(err),
+							phase: inferredPhase,
 							cause: err,
 						},
 					),
 				);
+			};
+
+			client.once("ready", () => {
+				client.removeListener("error", onConnectError);
+				finishResolve();
 			});
+			client.on("error", onConnectError);
 			client.once("close", () => {
 				if (!settled) {
 					if (userCancelledAuth) {
 						finishReject(
 							new SshConnectError(
 								`SSH authentication to ${host.alias} (${host.hostname}:${host.port}) cancelled by user.`,
-								{ reason: "auth_cancelled", retryable: false },
+								{ reason: "auth_cancelled", retryable: false, phase: "auth" },
 							),
 						);
 						return;
@@ -861,6 +893,7 @@ export class Ssh2Transport implements SSHTransport {
 							new SshConnectError(hostKeyRejectReason, {
 								reason: "host_key_rejected",
 								retryable: false,
+								phase: "handshake",
 							}),
 						);
 						return;
@@ -869,7 +902,7 @@ export class Ssh2Transport implements SSHTransport {
 						finishReject(
 							new SshConnectError(
 								`SSH connection to ${host.alias} (${host.hostname}:${host.port}) closed by server while waiting for interactive authentication (e.g. sshd LoginGraceTime expired).`,
-								{ reason: "auth_timeout", retryable: false },
+								{ reason: "auth_timeout", retryable: false, phase: "auth" },
 							),
 						);
 						return;
@@ -877,7 +910,7 @@ export class Ssh2Transport implements SSHTransport {
 					finishReject(
 						new SshConnectError(
 							`SSH connection to ${host.alias} (${host.hostname}:${host.port}) closed before ready.`,
-							{ reason: "closed_before_ready", retryable: true },
+							{ reason: "closed_before_ready", retryable: true, phase },
 						),
 					);
 				}
@@ -951,6 +984,7 @@ export class Ssh2Transport implements SSHTransport {
 
 			const authHandler: AuthHandlerMiddleware = (authsLeft, partialSuccess, next) => {
 				if (settled) return;
+				phase = "auth";
 				if (Array.isArray(authsLeft)) {
 					lastAuthsLeft = authsLeft;
 				}
@@ -1190,6 +1224,7 @@ export class Ssh2Transport implements SSHTransport {
 				keepaliveCountMax: 3,
 				authHandler,
 				hostVerifier: (key: Buffer, verify: (valid: boolean) => void) => {
+					phase = "handshake";
 					pauseHandshakeTimer();
 					void this.verifyHostKey(host, key, promptAbort.signal)
 						.then((result) => {

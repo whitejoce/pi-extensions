@@ -301,7 +301,9 @@ export class OutputStore {
 	): OutputPage {
 		const record = this.records.get(outputId);
 		if (!record) {
-			throw new Error(`Unknown outputId "${outputId}". No stored output with that ID exists in this session.`);
+			throw new Error(
+				`Unknown outputId "${outputId}". Stored output IDs only live for the active process/session runtime (cleared on shutdown/resume). If the earlier ssh_exec result included an outputPath, check whether that local file still exists, or re-run the command with tighter filtering.`,
+			);
 		}
 
 		const fullText = fs.readFileSync(record.path, "utf8");

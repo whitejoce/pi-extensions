@@ -39,6 +39,7 @@ const SshExecOutputSchema = Type.Object({
 		Type.Literal("connection_lost"),
 		Type.Literal("denied"),
 		Type.Literal("connect_failed"),
+		Type.Literal("error"),
 	]),
 	exit: Type.Union([Type.Number(), Type.Null()]),
 	signal: Type.Optional(Type.String()),
@@ -50,6 +51,7 @@ const SshExecOutputSchema = Type.Object({
 	outputPath: Type.Optional(Type.String()),
 	message: Type.Optional(Type.String()),
 	connectReason: Type.Optional(Type.String()),
+	connectPhase: Type.Optional(Type.String()),
 	retryable: Type.Optional(Type.Boolean()),
 });
 
@@ -110,7 +112,7 @@ const SshUploadParams = Type.Object({
 	),
 	overwrite: Type.Optional(
 		Type.Boolean({
-			description: "Overwrite existing remote files (default: true). Set false to fail if destination exists.",
+			description: "Overwrite existing remote files (default: false). Set true to replace existing destination files.",
 		}),
 	),
 	timeout: Type.Optional(
@@ -141,7 +143,7 @@ const SshDownloadParams = Type.Object({
 	),
 	overwrite: Type.Optional(
 		Type.Boolean({
-			description: "Overwrite existing local files (default: true). Set false to fail if destination exists.",
+			description: "Overwrite existing local files (default: false). Set true to replace existing destination files.",
 		}),
 	),
 	timeout: Type.Optional(
@@ -174,6 +176,7 @@ const SshTransferOutputSchema = Type.Object({
 	truncatedFiles: Type.Boolean(),
 	message: Type.Optional(Type.String()),
 	connectReason: Type.Optional(Type.String()),
+	connectPhase: Type.Optional(Type.String()),
 	retryable: Type.Optional(Type.Boolean()),
 });
 
@@ -190,9 +193,10 @@ export interface SshExecDetails {
 	truncated: boolean;
 	outputId?: string;
 	outputPath?: string;
-	preview: string;
+	preview?: string;
 	message?: string;
 	connectReason?: string;
+	connectPhase?: string;
 	retryable?: boolean;
 }
 
@@ -220,6 +224,7 @@ export interface SshTransferDetails {
 	truncatedFiles?: boolean;
 	message?: string;
 	connectReason?: string;
+	connectPhase?: string;
 	retryable?: boolean;
 }
 
@@ -232,11 +237,14 @@ export function formatBytes(bytes: number): string {
 
 export function formatExecModelText(res: RunCommandResponse): string {
 	const out = res.output.output.trimEnd();
+	const connectTag = `connect_failed${res.connectReason ? `:${res.connectReason}` : ""}${res.connectPhase ? `@${res.connectPhase}` : ""}`;
 	const exitLabel =
 		res.status === "connect_failed"
-			? `connect_failed${res.connectReason ? `:${res.connectReason}` : ""}`
+			? connectTag
 			: res.exitCode !== null
-				? `exit ${res.exitCode}`
+				? res.signal
+					? `exit ${res.exitCode} (signal ${res.signal})`
+					: `exit ${res.exitCode}`
 				: res.signal
 					? `signal ${res.signal}`
 					: res.status;
@@ -288,7 +296,9 @@ export function formatTransferModelText(res: TransferFileResponse): string {
 	}
 
 	const statusTag =
-		res.status === "connect_failed" && res.connectReason ? `connect_failed:${res.connectReason}` : res.status;
+		res.status === "connect_failed"
+			? `connect_failed${res.connectReason ? `:${res.connectReason}` : ""}${res.connectPhase ? `@${res.connectPhase}` : ""}`
+			: res.status;
 	const meta = [res.host, `sftp ${res.direction}`, statusTag, `${res.durationMs}ms`];
 	if (res.retryable) meta.push("retryable");
 	const parts: string[] = [];
@@ -315,6 +325,7 @@ function toStructuredExec(res: RunCommandResponse) {
 		...(res.output.outputPath ? { outputPath: res.output.outputPath } : {}),
 		...(res.message ? { message: res.message } : {}),
 		...(res.connectReason ? { connectReason: res.connectReason } : {}),
+		...(res.connectPhase ? { connectPhase: res.connectPhase } : {}),
 		...(res.retryable !== undefined ? { retryable: res.retryable } : {}),
 	};
 }
@@ -334,8 +345,33 @@ function toStructuredTransfer(res: TransferFileResponse) {
 		truncatedFiles: res.truncatedFiles,
 		...(res.message ? { message: res.message } : {}),
 		...(res.connectReason ? { connectReason: res.connectReason } : {}),
+		...(res.connectPhase ? { connectPhase: res.connectPhase } : {}),
 		...(res.retryable !== undefined ? { retryable: res.retryable } : {}),
 	};
+}
+
+function extractRenderBodyFromContent(
+	content: ReadonlyArray<{ type: string; text?: string }>,
+	message?: string,
+): string {
+	const first = content[0];
+	if (!first || first.type !== "text" || typeof first.text !== "string") return "";
+	let text = first.text.trimEnd();
+	if (!text) return "";
+	// Strip the trailing `[host · exit ...]` metadata footer line if present.
+	const lastNewline = text.lastIndexOf("\n");
+	if (lastNewline >= 0) {
+		const tailLine = text.slice(lastNewline + 1);
+		if (tailLine.startsWith("[") && tailLine.endsWith("]")) {
+			text = text.slice(0, lastNewline).trimEnd();
+		}
+	} else if (text.startsWith("[") && text.endsWith("]")) {
+		return "";
+	}
+	if (message && text.startsWith(message)) {
+		text = text.slice(message.length).trimStart();
+	}
+	return text;
 }
 
 function truncateLine(text: string, maxLen: number): string {
@@ -362,7 +398,7 @@ export function registerSshTools(pi: ExtensionAPI, runtime: SSHRuntime): void {
 		label: "SSH Exec",
 		description:
 			"Execute a shell command on a remote host over a pooled persistent SSH connection. Connection reuse, host resolution (~/.ssh/config), timeouts (covering exec and capping connect), and output budgeting are managed automatically.",
-		promptSnippet: "ssh_exec: Run a command on a remote SSH host (auto-connect, pooled channels, bounded output).",
+		promptSnippet: "Run a command on a remote SSH host (auto-connect, pooled channels, bounded output).",
 		promptGuidelines: [
 			"Use ssh_exec for remote server operations; do not manually manage SSH sessions.",
 			"When ssh_exec returns truncated output with an outputId, call ssh_output to inspect specific lines instead of re-running the command.",
@@ -436,7 +472,7 @@ export function registerSshTools(pi: ExtensionAPI, runtime: SSHRuntime): void {
 				const text = formatExecModelText(response);
 				const details: SshExecDetails = {
 					host: response.host,
-					command: params.command,
+					command: truncateLine(params.command, 240),
 					cwd: response.cwd,
 					status: response.status,
 					exitCode: response.exitCode,
@@ -447,9 +483,9 @@ export function registerSshTools(pi: ExtensionAPI, runtime: SSHRuntime): void {
 					truncated: response.output.truncated,
 					outputId: response.output.outputId,
 					outputPath: response.output.outputPath,
-					preview: response.output.output,
 					message: response.message,
 					connectReason: response.connectReason,
+					connectPhase: response.connectPhase,
 					retryable: response.retryable,
 				};
 
@@ -473,7 +509,7 @@ export function registerSshTools(pi: ExtensionAPI, runtime: SSHRuntime): void {
 					content: [{ type: "text", text: `ssh_exec failed (${hostLabel}): ${message}` }],
 					details: {
 						host: hostLabel,
-						command: params.command,
+						command: truncateLine(params.command, 240),
 						cwd: params.cwd,
 						status: "error",
 						exitCode: null,
@@ -481,7 +517,17 @@ export function registerSshTools(pi: ExtensionAPI, runtime: SSHRuntime): void {
 						bytes: 0,
 						lines: 0,
 						truncated: false,
-						preview: "",
+						message,
+					},
+					structuredContent: {
+						host: hostLabel,
+						...(params.cwd ? { cwd: params.cwd } : {}),
+						status: "error" as const,
+						exit: null,
+						durationMs: 0,
+						output: "",
+						truncated: false,
+						bytes: 0,
 						message,
 					},
 					isError: true,
@@ -517,11 +563,21 @@ export function registerSshTools(pi: ExtensionAPI, runtime: SSHRuntime): void {
 				d.status === "connection_lost" ||
 				d.status === "connect_failed"
 			) {
-				lines.push(theme.fg("error", `${d.status}: ${d.message ?? "failed"}`));
+				const statusLabel =
+					d.status === "connect_failed"
+						? `connect_failed${d.connectReason ? `:${d.connectReason}` : ""}${d.connectPhase ? `@${d.connectPhase}` : ""}`
+						: d.status;
+				lines.push(theme.fg("error", `${statusLabel}: ${d.message ?? "failed"}`));
 			} else {
 				const exitTone = d.status === "ok" ? "success" : d.status === "timeout" ? "warning" : "error";
 				const exitText =
-					d.exitCode !== null ? `exit ${d.exitCode}` : d.signal ? `signal ${d.signal}` : d.status;
+					d.exitCode !== null
+						? d.signal
+							? `exit ${d.exitCode} (signal ${d.signal})`
+							: `exit ${d.exitCode}`
+						: d.signal
+							? `signal ${d.signal}`
+							: d.status;
 				let meta = `${theme.fg(exitTone, exitText)} ${theme.fg("dim", `· ${d.durationMs}ms`)}`;
 				if (d.truncated && d.outputId) {
 					meta += theme.fg("warning", ` · truncated (${d.outputId}, ${d.bytes} B)`);
@@ -529,7 +585,11 @@ export function registerSshTools(pi: ExtensionAPI, runtime: SSHRuntime): void {
 				lines.push(meta);
 			}
 
-			const body = d.preview.trimEnd();
+			const body = (
+				typeof d.preview === "string"
+					? d.preview
+					: extractRenderBodyFromContent(result.content, d.message)
+			).trimEnd();
 			if (body) {
 				const bodyLines = body.split("\n");
 				const maxPreviewLines = expanded ? 60 : 6;
@@ -551,7 +611,7 @@ export function registerSshTools(pi: ExtensionAPI, runtime: SSHRuntime): void {
 		label: "SSH Output",
 		description:
 			"Read paginated slices from a full remote command log saved by a truncated ssh_exec call.",
-		promptSnippet: "ssh_output: Paginate full saved output from a truncated ssh_exec outputId.",
+		promptSnippet: "Paginate full saved output from a truncated ssh_exec outputId.",
 		parameters: SshOutputParams,
 		outputSchema: SshOutputSchema,
 		executionMode: "parallel",
@@ -655,7 +715,11 @@ export function registerSshTools(pi: ExtensionAPI, runtime: SSHRuntime): void {
 			);
 		}
 		if (d.status !== "ok") {
-			return new Text(theme.fg("error", `${d.status}: ${d.message ?? "transfer failed"}`), 0, 0);
+			const statusLabel =
+				d.status === "connect_failed"
+					? `connect_failed${d.connectReason ? `:${d.connectReason}` : ""}${d.connectPhase ? `@${d.connectPhase}` : ""}`
+					: d.status;
+			return new Text(theme.fg("error", `${statusLabel}: ${d.message ?? "transfer failed"}`), 0, 0);
 		}
 		const doneVerb = d.direction === "upload" ? "uploaded" : "downloaded";
 		return new Text(
@@ -671,7 +735,7 @@ export function registerSshTools(pi: ExtensionAPI, runtime: SSHRuntime): void {
 		label: "SSH Upload",
 		description:
 			"Upload a local file or directory to a remote host via SFTP over the pooled SSH connection (no separate authentication needed when already connected).",
-		promptSnippet: "ssh_upload: Upload local file(s) or directory to remote SSH host over SFTP.",
+		promptSnippet: "Upload local file(s) or directory to remote SSH host over SFTP.",
 		parameters: SshUploadParams,
 		outputSchema: SshTransferOutputSchema,
 		executionMode: "parallel",
@@ -751,6 +815,7 @@ export function registerSshTools(pi: ExtensionAPI, runtime: SSHRuntime): void {
 						truncatedFiles: response.truncatedFiles,
 						message: response.message,
 						connectReason: response.connectReason,
+						connectPhase: response.connectPhase,
 						retryable: response.retryable,
 					},
 					structuredContent: toStructuredTransfer(response),
@@ -805,7 +870,7 @@ export function registerSshTools(pi: ExtensionAPI, runtime: SSHRuntime): void {
 		label: "SSH Download",
 		description:
 			"Download a remote file or directory to the local machine via SFTP over the pooled SSH connection.",
-		promptSnippet: "ssh_download: Download remote file(s) or directory from SSH host over SFTP.",
+		promptSnippet: "Download remote file(s) or directory from SSH host over SFTP.",
 		parameters: SshDownloadParams,
 		outputSchema: SshTransferOutputSchema,
 		executionMode: "parallel",
@@ -885,6 +950,7 @@ export function registerSshTools(pi: ExtensionAPI, runtime: SSHRuntime): void {
 						truncatedFiles: response.truncatedFiles,
 						message: response.message,
 						connectReason: response.connectReason,
+						connectPhase: response.connectPhase,
 						retryable: response.retryable,
 					},
 					structuredContent: toStructuredTransfer(response),

@@ -335,7 +335,7 @@ export async function runSftpUpload(
 	const startedAt = Date.now();
 	const localAbs = path.resolve(localPath);
 	const recursive = options.recursive ?? false;
-	const overwrite = options.overwrite ?? true;
+	const overwrite = options.overwrite ?? false;
 
 	let localStat: fs.Stats;
 	try {
@@ -494,7 +494,7 @@ export async function runSftpDownload(
 ): Promise<SftpTransferResult> {
 	const startedAt = Date.now();
 	const recursive = options.recursive ?? false;
-	const overwrite = options.overwrite ?? true;
+	const overwrite = options.overwrite ?? false;
 	const localHasTrailingSep = localPath.trim().endsWith("/") || localPath.trim().endsWith("\\");
 	let finalLocalPath = path.resolve(localPath);
 
