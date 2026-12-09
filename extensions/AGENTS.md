@@ -32,7 +32,7 @@ Supporting modules are not extension entry points: `shared/model-call.ts` owns c
 
 ## Extension Rules
 
-`permission-gate/authorization.ts` owns per-entry authorization instances, context-bound grants, cancellation and audit guards; `assessment.ts` combines destructive and elevation reasons; `elevation.ts` statically inspects RunAs/gsudo through `shared/powershell-analysis.ts`, which validates PowerShell Core 7+ and runs a trusted AST visitor without executing inspected source. `run-script/powershell.ts` shares legacy-target checks and strict UTF-8 decoding; this package does not distribute the `run-script.ts` entry. Gate lifecycle tests exercise the real Pi loader without executing commands. Preserve these distribution test adaptations when syncing local run-script integration tests.
+`permission-gate/authorization.ts` owns per-entry authorization instances, context-bound grants, cancellation and audit guards; `assessment.ts` combines destructive and elevation reasons; `elevation.ts` statically inspects RunAs/gsudo through `shared/powershell-analysis.ts`, which validates PowerShell Core 7+ and runs a trusted AST visitor without executing inspected source. `run-script/powershell.ts` shares legacy-target checks and strict UTF-8 decoding; this package does not distribute the `run-script.ts` entry. Gate lifecycle tests exercise the real Pi loader without executing commands.
 
 - Prefer the official Pi `ExtensionAPI`, `pi`, and `ctx` surfaces.
 - Keep each extension focused on one user-visible behavior.
@@ -53,10 +53,9 @@ Supporting modules are not extension entry points: `shared/model-call.ts` owns c
 
 ## Distribution and validation
 
-- The runtime extension directory (`~/.pi/agent`) and independent extension repositories (such as `pi_ssh`) remain separate development sources from this distribution repository. Use `scripts/sync.ps1` (`-DryRun`, `-Source PiSsh|PiAgent|All`, `-RunTests`) for one-way whitelist syncing; never write back to development sources or overwrite unrelated local extensions.
-- Preserve distribution adaptations when syncing: package-relative notification resources (`notify-dot/presence-probe.ts`), non-`run-script.ts` test adaptations (`permission-gate/lifecycle.test.ts`, `plugin-manager/runtime.test.ts`), Job-runner readiness checks (`run-script/process.test.ts`), and personal search configuration outside the package checkout.
+- Package-relative resources (`notify-dot/presence-probe.ts`) resolve relative to the installed package module, and personal configuration (search, SSH, rules) stays outside the package checkout.
 - The root `package.json` explicitly exposes eleven extension entry points; helper modules and tests are not entry points.
 - Keep host-provided Pi modules and typebox in peerDependencies; do not install or bundle another Pi runtime.
 - Tests live beside the affected extension or in `tests/` for package integration. Run `tests/run.ps1 -PiPackageDir <installed Pi package directory>` using existing system tools; it checks types and registered offline tests without installing dependencies.
-- `run-script/process.test.ts` waits for payload readiness and verifies root-PID exit before cancellation, so Windows Job-runner startup time cannot consume a fixed 2.5-second cleanup-test window. Preserve this distribution test adaptation; it does not change runtime timeout behavior.
+- `run-script/process.test.ts` waits for payload readiness and verifies root-PID exit before cancellation, so Windows Job-runner startup time cannot consume a fixed 2.5-second cleanup-test window; this does not change runtime timeout behavior.
 - Personal configuration is read-only during loading. No automatic migration, credential copying or changes to personal rule files.
