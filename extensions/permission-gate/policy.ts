@@ -31,34 +31,72 @@ interface DangerousRule {
 
 const DELETION_CONSEQUENCE = "目录及全部内容将被永久删除，回收站不保留，不可撤销";
 
+/** Matches within one statement/pipeline stage (allows PowerShell backtick line continuation,
+ *  never crosses `;`, `|`, `&`, or bare newlines). */
+const SAME_CMD = "(?:`(?:\\r?\\n)|[^\\r\\n;|&])*";
+
 const DANGEROUS_COMMAND_RULES: DangerousRule[] = [
   { label: "recursive deletion", zh: "递归删除", severity: "high", consequence: DELETION_CONSEQUENCE, extractTarget: true,
-    pattern: /\b(?:remove-item|rm|ri|rmdir|rd|del|erase)\b[\s\S]*\s-(?:recurse|r)\b/i },
+    pattern: new RegExp(`\\b(?:remove-item|rm|ri|rmdir|rd|del|erase)\\b${SAME_CMD}\\s-(?:r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?)\\b`, "i") },
   { label: "forced wildcard deletion", zh: "强制通配符删除", severity: "high",
     consequence: "通配符匹配的所有文件将被强制删除（含只读/隐藏），不可撤销",
-    pattern: /\b(?:remove-item|rm|ri|rmdir|rd|del|erase)\b[\s\S]*(?:\*|\?)[\s\S]*\s-force\b/i },
+    pattern: new RegExp(`\\b(?:remove-item|rm|ri|rmdir|rd|del|erase)\\b${SAME_CMD}(?:\\*|\\?)${SAME_CMD}\\s-(?:fo(?:r(?:c(?:e)?)?)?)\\b`, "i") },
   { label: "cmd recursive deletion", zh: "cmd 递归删除", severity: "high", consequence: DELETION_CONSEQUENCE, extractTarget: true,
-    pattern: /\b(?:cmd(?:\.exe)?\s+\/c\s+)?(?:rd|rmdir)\b[\s\S]*\/(?:s|q)\b/i },
+    pattern: new RegExp(`\\b(?:cmd(?:\\.exe)?\\s+\\/c\\s+)?(?:rd|rmdir)\\b${SAME_CMD}\\/(?:s|q)\\b`, "i") },
   // cmd `del /s`: require the /s flag to stand alone so Windows paths like `C:/src` don't match.
   { label: "cmd recursive file deletion", zh: "cmd 递归文件删除", severity: "high", consequence: DELETION_CONSEQUENCE, extractTarget: true,
-    pattern: /\b(?:cmd(?:\.exe)?\s+\/c\s+)?del\b[\s\S]*\/s(?![\w])/i },
+    pattern: new RegExp(`\\b(?:cmd(?:\\.exe)?\\s+\\/c\\s+)?del\\b${SAME_CMD}\\/s(?![\\w])`, "i") },
   { label: "Unix recursive deletion", zh: "rm 递归删除", severity: "high", consequence: DELETION_CONSEQUENCE, extractTarget: true,
     pattern: /\brm\s+(?:-[a-z]*r[a-z]*f?|--recursive)\b/i },
+  { label: "remote script execution", zh: "远程脚本执行", severity: "high",
+    consequence: "直接下载并执行远程代码，存在恶意代码执行风险",
+    pattern: /\b(?:irm|iwr|invoke-restmethod|invoke-webrequest|curl|wget)\b(?:`(?:\r?\n)|[^\r\n;&])*?\|\s*(?:iex|invoke-expression|pwsh(?:\.exe)?|powershell(?:\.exe)?|sh|bash)\b|\b(?:iex|invoke-expression)\b[^\r\n;|&]*\b(?:irm|iwr|invoke-restmethod|invoke-webrequest|downloadstring)\b/i },
   { label: "Git clean", zh: "Git 清理", severity: "medium",
     consequence: "未跟踪的文件/目录将被删除（-x 连已忽略文件也删），不可撤销",
-    pattern: /\bgit\s+clean\b[\s\S]*-[a-z]*f/i },
+    pattern: new RegExp(`\\bgit\\s+clean\\b${SAME_CMD}-[a-z]*f`, "i") },
   { label: "Git hard reset", zh: "Git 强制重置", severity: "medium",
     consequence: "未提交的修改与暂存内容将被永久丢弃，不可撤销",
-    pattern: /\bgit\s+reset\b[\s\S]*--hard\b/i },
+    pattern: new RegExp(`\\bgit\\s+reset\\b${SAME_CMD}--hard\\b`, "i") },
+  { label: "Git force push", zh: "Git 强制推送", severity: "medium",
+    consequence: "远程分支历史将被覆盖，他人提交可能丢失",
+    pattern: new RegExp(`\\bgit\\s+push\\b${SAME_CMD}(?:\\s--force(?![-\\w])|\\s-[a-z]*f\\b)`, "i") },
+  { label: "Git discard changes", zh: "Git 丢弃工作区修改", severity: "medium",
+    consequence: "工作区未提交的本地修改将被覆盖丢弃，不可撤销",
+    pattern: new RegExp(
+      `\\b[Gg][Ii][Tt]\\s+[Cc][Hh][Ee][Cc][Kk][Oo][Uu][Tt]\\b${SAME_CMD}\\s--\\s+\\S+|` +
+      `\\b[Gg][Ii][Tt]\\s+[Rr][Ee][Ss][Tt][Oo][Rr][Ee]\\b(?!${SAME_CMD}(?:\\s--staged\\b|\\s-S\\b)(?!${SAME_CMD}(?:\\s--worktree\\b|\\s-W\\b)))${SAME_CMD}\\s+(?!-)\\S+`,
+    ) },
+  { label: "Git force branch deletion", zh: "Git 强制删除分支", severity: "medium",
+    consequence: "分支将被强制删除，未合并的提交可能难以找回",
+    pattern: new RegExp(`\\b[Gg][Ii][Tt]\\s+[Bb][Rr][Aa][Nn][Cc][Hh]\\b${SAME_CMD}\\s-[a-zA-Z]*D\\b`) },
+  { label: "Git stash deletion", zh: "Git 删除暂存记录", severity: "medium",
+    consequence: "暂存的修改将被永久删除，难以恢复",
+    pattern: /\bgit\s+stash\s+(?:drop|clear)\b/i },
   { label: "Python recursive deletion", zh: "shutil.rmtree 递归删除", severity: "high", consequence: DELETION_CONSEQUENCE,
     pattern: /\bshutil\s*\.\s*rmtree\s*\(/i },
   { label: "disk formatting", zh: "磁盘格式化", severity: "high",
     consequence: "磁盘/分区将被清空，所有数据不可恢复",
     pattern: /\b(?:format-volume|clear-disk|remove-partition|diskpart)\b/i },
+  { label: "system shutdown/restart", zh: "系统关机或重启", severity: "high",
+    consequence: "主机将立即关机或重启，所有运行中任务将中断",
+    pattern: new RegExp(`\\b(?:stop-computer|restart-computer)\\b|\\bshutdown(?:\\.exe)?\\b${SAME_CMD}(?:\\s\\/[srph]\\b|\\s-[rhP]\\b|\\s(?:now|halt|poweroff|reboot)\\b)`, "i") },
 ];
 
 /** Exact basenames that must never be read/written/edited by model tools. */
-const SENSITIVE_BASENAMES = new Set(["auth.json", "web_search_auth.json"]);
+const SENSITIVE_BASENAMES = new Set([
+  "auth.json",
+  "web_search_auth.json",
+  ".git-credentials",
+  ".netrc",
+  "_netrc",
+  "id_rsa",
+  "id_ed25519",
+  "id_ecdsa",
+  "id_dsa",
+]);
+
+/** Non-secret files inside ~/.ssh that remain safe to inspect. */
+const SAFE_SSH_BASENAMES = new Set(["config", "known_hosts", "authorized_keys"]);
 
 /** Safe templates are useful project documentation, not runtime credentials. */
 const SAFE_ENV_BASENAMES = new Set([
@@ -76,7 +114,10 @@ const REDIRECTION = /(?:^|\s)(?:\d?>|<)\s*/;
  * or `my-auth.json` as the protected basenames.
  */
 const ENV_REFERENCE = /(?<![\w.-])(?:(?:[A-Za-z]:|~|\.{1,2})[\\/]|[\w .-]+[\\/])*\.env(?:\.[\w.-]+)?/gi;
-const AUTH_REFERENCE = /(?<![\w.-])(?:(?:[A-Za-z]:|~|\.{1,2})[\\/]|[\w .-]+[\\/])*(?:auth|web_search_auth)\.json(?![\w.-])/gi;
+const AUTH_REFERENCE = /(?<![\w.-])(?:(?:[A-Za-z]:|~|\.{1,2})[\\/]|[\w .-]+[\\/])*(?:auth\.json|web_search_auth\.json|\.git-credentials|\.netrc|_netrc|id_rsa|id_ed25519|id_ecdsa|id_dsa)(?![\w.-])/gi;
+const HOME_NPMRC_REFERENCE = /(?<![\w.-])(?:~|%USERPROFILE%|\$HOME|\$env:USERPROFILE|\$\{HOME\}|[A-Za-z]:[\\/]Users[\\/][^\\/\s"'`]+)[\\/]\.npmrc(?![\w.-])/gi;
+const AWS_CRED_REFERENCE = /(?<![\w.-])(?:(?:[A-Za-z]:|~|%USERPROFILE%|\$HOME|\$env:USERPROFILE|\.{1,2})[\\/]|[\w .-]+[\\/])*\.aws[\\/]credentials(?![\w.-])/gi;
+const SSH_KEY_REFERENCE = /(?<![\w.-])(?:(?:[A-Za-z]:|~|%USERPROFILE%|\$HOME|\$env:USERPROFILE|\.{1,2})[\\/]|[\w .-]+[\\/])*\.ssh[\\/][\w.-]+/gi;
 
 export function detectDangerousCommands(command: string): DangerousCommandInfo[] {
   const results: DangerousCommandInfo[] = [];
@@ -199,6 +240,23 @@ function isEnvBasename(name: string): boolean {
   return lower === ".env" || (lower.startsWith(".env.") && !SAFE_ENV_BASENAMES.has(lower));
 }
 
+function sensitiveQualifiedPath(resolvedPath: string): string | undefined {
+  const normalized = resolvedPath.replace(/\\/g, "/");
+  const homeNormalized = resolve(homedir()).replace(/\\/g, "/");
+  const isWin = process.platform === "win32";
+  const cmpPath = isWin ? normalized.toLowerCase() : normalized;
+  const cmpHome = isWin ? homeNormalized.toLowerCase() : homeNormalized;
+  if (cmpPath === `${cmpHome}/.npmrc`) return ".npmrc";
+  if (/(?:^|\/)\.aws\/credentials$/i.test(normalized)) return ".aws/credentials";
+  const sshMatch = /(?:^|\/)\.ssh\/([^/]+)$/i.exec(normalized);
+  if (sshMatch) {
+    const file = sshMatch[1]!;
+    const lower = file.toLowerCase();
+    if (!SAFE_SSH_BASENAMES.has(lower) && !lower.endsWith(".pub")) return `.ssh/${file}`;
+  }
+  return undefined;
+}
+
 export function sensitivePathLabel(path: string, cwd: string): string | undefined {
   if (!path.trim()) return undefined;
 
@@ -207,32 +265,48 @@ export function sensitivePathLabel(path: string, cwd: string): string | undefine
     const name = basename(abs);
     const lower = name.toLowerCase();
     if (SENSITIVE_BASENAMES.has(lower) || isEnvBasename(name)) return name;
+    const qualified = sensitiveQualifiedPath(abs);
+    if (qualified) return qualified;
 
     // Resolve existing symbolic links for file tools; missing targets are checked by name only.
-    const actualName = basename(realpathSync.native(abs));
+    const actual = realpathSync.native(abs);
+    const actualName = basename(actual);
     if (SENSITIVE_BASENAMES.has(actualName.toLowerCase()) || isEnvBasename(actualName)) {
       return actualName;
     }
+    const actualQualified = sensitiveQualifiedPath(actual);
+    if (actualQualified) return actualQualified;
   } catch {
     // Fall through to basename-only checks on missing or unresolvable inputs.
   }
 
-  const rawName = basename(expandHome(path.trim()));
+  const expanded = expandHome(path.trim());
+  const rawName = basename(expanded);
   if (SENSITIVE_BASENAMES.has(rawName.toLowerCase()) || isEnvBasename(rawName)) {
     return rawName;
+  }
+  return sensitiveQualifiedPath(expanded);
+}
+
+function labelForReference(reference: string): string | undefined {
+  const normalized = reference.replace(/\\/g, "/");
+  const name = basename(normalized);
+  const lower = name.toLowerCase();
+  if (SENSITIVE_BASENAMES.has(lower)) return name;
+  if (isEnvBasename(name)) return name;
+  if (lower === ".npmrc") return ".npmrc";
+  if (/(?:^|\/)\.aws\/credentials$/i.test(normalized)) return ".aws/credentials";
+  const sshMatch = /(?:^|\/)\.ssh\/([^/]+)$/i.exec(normalized);
+  if (sshMatch) {
+    const file = sshMatch[1]!;
+    const fileLower = file.toLowerCase();
+    if (!SAFE_SSH_BASENAMES.has(fileLower) && !fileLower.endsWith(".pub")) return `.ssh/${file}`;
   }
   return undefined;
 }
 
-function labelForReference(reference: string): string | undefined {
-  const name = basename(reference);
-  if (SENSITIVE_BASENAMES.has(name.toLowerCase())) return name;
-  if (isEnvBasename(name)) return name;
-  return undefined;
-}
-
 function findSensitiveReference(command: string): string | undefined {
-  for (const pattern of [ENV_REFERENCE, AUTH_REFERENCE]) {
+  for (const pattern of [ENV_REFERENCE, AUTH_REFERENCE, HOME_NPMRC_REFERENCE, AWS_CRED_REFERENCE, SSH_KEY_REFERENCE]) {
     pattern.lastIndex = 0;
     for (const match of command.matchAll(pattern)) {
       const index = match.index ?? 0;

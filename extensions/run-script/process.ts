@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import { createWriteStream } from "node:fs";
-import { unlink } from "node:fs/promises";
+import { createWriteStream, type WriteStream } from "node:fs";
+import { readdir, stat, unlink } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -13,7 +13,30 @@ const MEMORY_TAIL_CHARS = 256 * 1024;
 const STREAM_VIEW_CHARS = 4000;
 const STREAM_THROTTLE_MS = 250;
 const DEFAULT_MAX_LOG_BYTES = 64 * 1024 * 1024;
+const DEFAULT_LAZY_LOG_THRESHOLD_BYTES = 50 * 1024;
+const LOG_FILE_PREFIX = "pi-run-script-";
+const LOG_FILE_SUFFIX = ".log";
+const DEFAULT_STALE_LOG_MS = 24 * 60 * 60 * 1000;
 const running = new Set<() => Promise<void>>();
+
+/** Best-effort pruning of stale temp execution logs older than maxAgeMs. */
+export async function cleanupStaleLogs(directory = tmpdir(), maxAgeMs = DEFAULT_STALE_LOG_MS): Promise<void> {
+  try {
+    const now = Date.now();
+    for (const name of await readdir(directory)) {
+      if (!name.startsWith(LOG_FILE_PREFIX) || !name.endsWith(LOG_FILE_SUFFIX)) continue;
+      const path = join(directory, name);
+      try {
+        const info = await stat(path);
+        if (info.isFile() && now - info.mtimeMs > maxAgeMs) await unlink(path);
+      } catch {
+        // best effort
+      }
+    }
+  } catch {
+    // best effort
+  }
+}
 
 /** The runner outlives the payload and retains the Job until every ordinary
  * Windows descendant exits. Termination closes its sole kill-on-close handle.
@@ -58,7 +81,9 @@ export async function runProcess(exe: string, args: string[], cwd: string, optio
   env?: NodeJS.ProcessEnv;
   onUpdate?: (snapshot: string) => void;
   onData?: (data: Buffer) => void;
-  log?: boolean;
+  /** true writes eagerly; "lazy" spills to disk only past lazyLogThresholdBytes or on timeout/abort/failure. */
+  log?: boolean | "lazy";
+  lazyLogThresholdBytes?: number;
   maxLogBytes?: number;
   logDirectory?: string;
   onState?: (state: ExecutionState) => void;
@@ -73,6 +98,8 @@ export async function runProcess(exe: string, args: string[], cwd: string, optio
   }
   const maxLogBytes = options.maxLogBytes ?? DEFAULT_MAX_LOG_BYTES;
   if (!Number.isSafeInteger(maxLogBytes) || maxLogBytes <= 0) throw new Error("Invalid log byte limit");
+  const lazyLogThresholdBytes = options.lazyLogThresholdBytes ?? DEFAULT_LAZY_LOG_THRESHOLD_BYTES;
+  if (!Number.isSafeInteger(lazyLogThresholdBytes) || lazyLogThresholdBytes < 0) throw new Error("Invalid lazy log threshold");
   const env = options.env ?? process.env;
   // An explicitly supplied pwsh path has already been validated by its caller;
   // other payloads resolve Core 7+ for the Job runner before any user code runs.
@@ -100,9 +127,10 @@ export async function runProcess(exe: string, args: string[], cwd: string, optio
   let tailDropped = false, timedOut = false;
   let failure: Error | undefined;
   let logWarning: string | undefined;
-  const logPath = options.log ? join(options.logDirectory ?? tmpdir(), `pi-run-script-${execution.id}.log`) : undefined;
-  const log = logPath ? createWriteStream(logPath, { encoding: "utf8", flags: "wx" }) : undefined;
-  const logDone = log ? finished(log).then(() => undefined, error => error as Error) : undefined;
+  const logMode = options.log === "lazy" ? "lazy" : options.log ? "eager" : "none";
+  const logPath = logMode !== "none" ? join(options.logDirectory ?? tmpdir(), `${LOG_FILE_PREFIX}${execution.id}${LOG_FILE_SUFFIX}`) : undefined;
+  let log: WriteStream | undefined;
+  let logDone: Promise<Error | undefined> | undefined;
   let logOwned = false;
   let logDisabled = false;
   let updateTimer: NodeJS.Timeout | undefined;
@@ -143,18 +171,44 @@ export async function runProcess(exe: string, args: string[], cwd: string, optio
     log?.destroy();
     child.stdout!.resume(); child.stderr!.resume();
   };
+  const openLogStream = (initialContent?: string): boolean => {
+    if (log || logDisabled || !logPath) return false;
+    const stream = createWriteStream(logPath, { encoding: "utf8", flags: "wx" });
+    log = stream;
+    logDone = finished(stream).then(() => undefined, error => error as Error);
+    stream.once("open", () => { logOwned = true; publish({ outputLogPath: logPath }); });
+    stream.on("drain", () => { child.stdout!.resume(); child.stderr!.resume(); });
+    stream.on("error", error => disableLog(`Full output log unavailable: ${error.message}`));
+    if (initialContent) {
+      if (totalBytes > maxLogBytes) {
+        disableLog(`Full output log exceeded ${maxLogBytes} bytes; only the retained tail is available.`);
+      } else if (!stream.write(initialContent)) {
+        child.stdout!.pause(); child.stderr!.pause();
+      }
+    }
+    return true;
+  };
+  if (logMode === "eager") openLogStream();
   const append = (text: string) => {
     display?.append(text);
     totalBytes += Buffer.byteLength(text, "utf8");
     for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) totalLines++;
     output += text;
+    let openedNow = false;
+    if (logMode === "lazy" && !log && !logDisabled && totalBytes > lazyLogThresholdBytes) {
+      if (tailDropped) {
+        disableLog("Full output log threshold exceeded memory tail; only the retained tail is available.");
+      } else {
+        openedNow = openLogStream(output);
+      }
+    }
     if (output.length > MEMORY_TAIL_CHARS) {
       output = output.slice(-MEMORY_TAIL_CHARS);
       if (/^[\uDC00-\uDFFF]/.test(output)) output = output.slice(1);
       tailDropped = true;
     }
     try { options.onData?.(Buffer.from(text, "utf8")); } catch (error) { callbackFailed(error); }
-    if (log && !logDisabled) {
+    if (log && !logDisabled && !openedNow) {
       if (totalBytes > maxLogBytes) disableLog(`Full output log exceeded ${maxLogBytes} bytes; only the retained tail is available.`);
       else if (!log.write(text)) { child.stdout!.pause(); child.stderr!.pause(); }
     }
@@ -162,9 +216,6 @@ export async function runProcess(exe: string, args: string[], cwd: string, optio
   };
   child.stdout!.setEncoding("utf8").on("data", append);
   child.stderr!.setEncoding("utf8").on("data", append);
-  log?.once("open", () => { logOwned = true; publish({ outputLogPath: logPath }); });
-  log?.on("drain", () => { child.stdout!.resume(); child.stderr!.resume(); });
-  log?.on("error", error => disableLog(`Full output log unavailable: ${error.message}`));
   child.stdin?.on("error", error => { if (!options.signal?.aborted && !timedOut) callbackFailed(error); });
   closed = new Promise<number | null>(resolve => {
     child.once("error", error => { failure ??= error; });
@@ -185,21 +236,26 @@ export async function runProcess(exe: string, args: string[], cwd: string, optio
     if (updateTimer) clearTimeout(updateTimer);
     options.signal?.removeEventListener("abort", abort);
     running.delete(dispose);
+    if (logMode === "lazy" && !log && !logDisabled && !tailDropped && totalBytes > 0
+      && (timedOut || options.signal?.aborted || failure)) {
+      openLogStream(output);
+    }
     if (log && !logDisabled) log.end();
   }
   const logError = await logDone;
   if (logError && !logDisabled) disableLog(`Full output log unavailable: ${logError.message}`);
   if (logDisabled && logOwned && logPath) await unlink(logPath).catch(() => { /* Incomplete log is never advertised. */ });
+  const activeLogPath = log && !logDisabled ? logPath : undefined;
   if (options.onUpdate) emit();
   publish({ phase: "finished", finishedAt: new Date().toISOString(), exitCode,
     status: timedOut ? "timed_out" : options.signal?.aborted ? "cancelled" : failure ? "failed" : stopping ? "stopped" : "exited",
     cleanup: { ...execution.cleanup, result: execution.cleanup.requested ?
       (child.exitCode !== null || child.signalCode !== null ? "owner_exited" : "unverified") : "not_requested" },
-    outputLogPath: logDisabled ? undefined : logPath,
+    outputLogPath: activeLogPath,
     warning: [execution.warning, logWarning].filter(Boolean).join("; ") || undefined });
   const displayOutput = display?.text;
   const outcome: ExecOutcome = { execution, exitCode, output, timedOut, totalBytes, totalLines, tailDropped,
-    logPath: logDisabled ? undefined : logPath, logWarning,
+    logPath: activeLogPath, logWarning,
     ...(display ? { displayOutput, displayTailDropped: display.truncated } : {}) };
   if (options.signal?.aborted) throw new ProcessExecutionError("aborted", outcome);
   if (failure) throw new ProcessExecutionError(failure.message, outcome);

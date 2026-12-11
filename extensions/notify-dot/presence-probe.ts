@@ -30,9 +30,10 @@ function pwshBin(): string {
 	return "pwsh";
 }
 
-function inWindowsTerminal(): boolean {
-	if (process.env.WT_SESSION) return true;
-	return (process.env.TERM_PROGRAM ?? "").toLowerCase() === "windows_terminal";
+export function inWindowsTerminal(env: NodeJS.ProcessEnv = process.env): boolean {
+	if (env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY || env.TMUX || env.STY) return false;
+	if (env.WT_SESSION) return true;
+	return (env.TERM_PROGRAM ?? "").toLowerCase() === "windows_terminal";
 }
 
 /** Owns probe caching, request deduplication, child cleanup, and stale-result rejection. */

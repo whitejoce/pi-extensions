@@ -1,109 +1,56 @@
 # AGENTS.md
 
-## Scope
+## Scope & Priority
 
-Rules for `~/.pi/agent`. A nearer applicable `AGENTS.md` overrides this file within its directory.
-
-## Environment and Tools
-
-- Do not treat session logs as current runtime state; re-check live state when needed.
-- Ask before installing any software or dependency. Do not modify system environment variables, installed software, or other system-level/global settings without explicit approval.
-- On Windows, use PowerShell 7 as the shell.
-- prefer the following tools for their intended tasks:
-  - `fd` for finding files and directories.
-  - `rg` for text and file searches.
-  - `jq` for JSON processing.
-  - `7z` for archive operations.
-  - `ffmpeg` for audio and video processing.
-  - `gsudo` for UAC elevation when administrator privileges are required.
-  - `git` for version control operations.
-  - `jj` (jujutsu) is mid-migration; use it only on explicit request.
-- When creating a git branch, prefix its name with `pi/` (e.g., `pi/feature-x`).
-- For Scoop-managed tools, use `scoop list` to check whether they are installed.
-
-## Directory Rules
-
+Rules for `~/.pi/agent`. Priority order: (1) current user instruction, (2) nearest applicable directory rule file, (3) this file, (4) default Pi behavior.
 - Before editing files under `~/.pi/agent/extensions`, read `~/.pi/agent/extensions/AGENTS.md`.
 
-## Tool selection
+## Environment
+- Prefer the following tools for their intended tasks when available (check installed Scoop packages with `scoop list`):
+  - `fd` (find files and directories).
+  - `rg` (search file contents).
+  - `jq` (process JSON).
+  - `7z` (create and extract archives).
+  - `ffmpeg` (process audio and video).
+  - `gsudo` (UAC elevation).
+  - `git` (VCS; `jj` is mid-migration—use only on explicit request).
 
-1. Create or fully replace a file with the dedicated write-file tool.
-2. Make localized changes with the edit/patch tool.
-3. Use shell tools for execution, testing, building, searching, moving, and inspection.
-4. Use `run-script`, when available in the current tool set, for multi-line scripts and any script containing quotes, regexes,
-   non-ASCII text, or bash code that would otherwise be embedded in a PowerShell string
-   (for example `wsl -- bash -c "..."`); it syntax-checks before executing and passes the
-   script text verbatim with no quoting layers. Do not infer availability from session history.
-   If it is unavailable, save the script with the dedicated write tool, explicitly syntax-check
-   it using the selected interpreter, then execute it by file path. Do not inline a complex script
-   or enable tools excluded by the current tool configuration. `/harness tools` diagnoses registration,
-   active declarations and nested callability; nested callers can have additional restrictions.
-   If the necessary file or shell tools are also unavailable, report the limitation.
-5. Do not pass large file contents through shell arguments, heredocs, PowerShell
-   here-strings, Base64, or one-line Python commands when a file-writing tool exists.
-6. After writing, execute approved scripts by file path; use dedicated file tools for subsequent edits.
-7. Separate system modifications, verification and temporary-file cleanup into independent calls.
-   Emit heterogeneous inspection objects as JSON or separately formatted sections (`Format-List`
-   or `Format-Table | Out-String`) instead of relying on mixed implicit tables.
+## System Boundaries
+- Never treat session logs or `/harness execution [id]` history as live OS state; re-check actual runtime state when needed.
+- Ask before installing software/dependencies or modifying system environment variables, installed software, or global settings.
+- Use PowerShell 7 (`pwsh`) on Windows; never launch `powershell.exe` (no 5.1 compatibility needed) and never use Bash heredocs.
 
-## PowerShell and Encoding
+- Prefix new git branches with `pi/` (e.g., `pi/feature-x`).
 
-- Use PowerShell 7. All commands must use PowerShell syntax; Bash heredocs are prohibited.
-- The PowerShell adapter sets `$ErrorActionPreference = 'Stop'`; recoverable cmdlet errors require an explicit `-ErrorAction` choice or `try/catch`.
-- For direct native-program calls, immediately save `$LASTEXITCODE`, accept only the codes documented
-  for that operation, and `exit` with an unexpected code before continuing. A later successful statement
-  can hide a native failure. For example, an `rg` search accepts 0 (matches) and 1 (no matches);
-  unexpected codes must fail the call. Finish an intentionally accepted nonzero outcome with `exit 0`.
-  `Start-Process -Wait -PassThru` exposes the child object's `ExitCode`; `$LASTEXITCODE` does not track it.
-  The execution status `exited` means the owner exited; judge success using its exit code and the
-  operation's verification results. No global native fail-fast or automatic script rewriting is enabled.
-- The shell extension initializes PowerShell and Python standard streams as UTF-8 by default, so there is no need to repeatedly set environment variables for every Python command.
-- Use UTF-8 for all text files. When reading or writing text in PowerShell, explicitly specify `-Encoding utf8` where needed.
-- Never launch Windows PowerShell (`powershell.exe`); use pwsh 7+. Both shell tools validate Core 7+ even with `PI_POWERSHELL_EXE`. Scripts need no 5.1 compatibility. For elevation, use `Start-Process -FilePath pwsh -Verb RunAs -ArgumentList '-NoProfile -File "C:\path\script.ps1"'`: `-File` belongs in the child's arguments, not on `Start-Process`.
-- Elevated child output is not automatically captured by the parent tool; when debugging, redirect output to a log and inspect the child exit code.
-- Human approval waiting is different from execution time. Do not claim a UAC dialog was accepted,
-  a child started or a privileged process stopped without evidence. Timeouts and cancellations may
-  leave partial changes; verify current state before retrying. `/harness execution [id]` shows recorded
-  owner-process observations, not live OS verification or control of elevated descendants.
-- Model shell calls and run-script PowerShell snapshots with statically recognized RunAs/gsudo
-  execution wait for permission-gate readiness before launch. Elevation always needs one-time
-  readiness, including previously session-allowed commands. Issue elevation separately so a long
-  script does not request UAC much later. Dynamic/internal elevation is not fully recognized;
-  UAC startup and execution timeouts are not separated yet. Manual user !/!! policy is unchanged.
-- Session approvals bind the session, working directory, tool, language and source digest;
-  run-script also binds the physical script path, raw-byte version and WSL distribution.
-  A different context requires confirmation, and session start/reload/shutdown clears grants.
-- Shell tools run foreground work: ordinary Windows processes and descendants are owned by a kill-on-close Job, and timeout/cancellation ends that Job. Direct WSL calls use client-tree cleanup, which does not guarantee termination of every Linux descendant. For user-requested persistent background work, use a permanent script and an appropriate service/task rather than relying on a tool-launched child to survive.
-- When running Python independently of the shell extension, or when troubleshooting encoding issues, use `python -X utf8`.
-- `Out-File` and `Set-Content` cannot fix mojibake already produced upstream. Inspect the input file, subprocess stdout/stderr, the PowerShell pipeline, and the terminal rendering layer separately.
-- Do not use `errors="ignore"`, blind transcoding, or automatic encoding detection to conceal encoding problems.
+## Tool Selection & Execution Hygiene
 
-## Changes
+1. Use the write-file tool to create/replace files, the edit/patch tool for localized edits, and shell tools for execution, testing, building, searching, moving, and inspection. Never pass large file contents via shell args, heredocs, here-strings, Base64, or Python one-liners.
+2. Check active tools (never infer from session history; `/harness tools` diagnoses availability and nested restrictions) and prefer `run-script` for multi-line scripts or code with quotes, regexes, non-ASCII text, or embedded bash (e.g., `wsl -- bash -c "..."`).
+3. If `run-script` is unavailable, write the script with the write-file tool, syntax-check it with the target interpreter, and run it by file path (use dedicated file tools for subsequent edits). Never inline complex scripts or attempt to enable excluded tools; report missing tool limitations instead.
+4. Separate system modifications, verification, and temporary-file cleanup into independent calls.
+5. Format heterogeneous PowerShell inspection objects as JSON or separate `Format-List` / `Format-Table | Out-String` blocks rather than mixed implicit tables.
+6. Shell tools run foreground-only jobs (terminated on exit/timeout; direct WSL calls may not clean up all Linux descendants). For user-requested persistent background work, use a permanent script with an OS service or scheduled task.
 
-- Investigate before editing. When behavior is unclear, read the nearest rules, documentation, source, or examples first.
-- Only implement the requested change by default.
-- Treat optional improvements, refactors, and generalizations as suggestions.
-- An explicit user request to implement a specific change counts as approval.
-- Before modifying functional code, state the modification plan, possible side effects, and meaningful alternatives.
-- Ask for confirmation when the scope is ambiguous, the change is destructive, or materially different alternatives require a user decision.
-- Functional code includes changes to runtime behavior, public interfaces, data writes, dependencies, migrations, production configuration, or business logic.
-- Documentation, tests, explanatory configuration, non-destructive checks, and small formatting fixes may be changed directly unless they affect runtime behavior.
-- Do not discard, revert, or replace unrelated uncommitted changes. Preserve them and edit around them.
+## PowerShell, Elevation & Encoding
+
+- **Errors & Exit Codes**: The adapter sets `$ErrorActionPreference = 'Stop'`; handle recoverable cmdlet errors with `-ErrorAction` or `try/catch`. Native calls do not fail fast: immediately capture `$LASTEXITCODE`, `exit` on unexpected codes, and finish intentionally accepted non-zero outcomes (e.g., `rg` exit `1` for no matches) with `exit 0`. For `Start-Process -Wait -PassThru`, inspect the returned object's `.ExitCode` instead of `$LASTEXITCODE`.
+- **UAC Elevation**: Isolate `gsudo` or `Start-Process -FilePath pwsh -Verb RunAs -ArgumentList '-NoProfile -File "C:\path\script.ps1"'` (`-File` belongs inside `-ArgumentList`) into a dedicated standalone call—never bury dynamic elevation inside a long script. Parent calls do not capture elevated child output; redirect output to a log when debugging, and verify live OS state after timeouts/cancellations before retrying or claiming UAC succeeded.
+- **UTF-8 & Mojibake**: The shell extension initializes PowerShell and Python stdio as UTF-8 by default (no per-command env setup needed); pass `python -X utf8` when running Python outside the extension or troubleshooting encoding. Use UTF-8 for all text files (`-Encoding utf8` in PowerShell). Never conceal mojibake with `errors="ignore"`, blind transcoding, or auto-detection—inspect input files, subprocess stdio, PowerShell pipelines, and terminal rendering separately (`Out-File`/`Set-Content` cannot fix upstream mojibake).
+
+## Change Discipline
+
+- Investigate nearest rules, docs, source, or examples before editing unclear behavior.
+- Implement only the requested change by default; offer refactors, improvements, or generalizations as suggestions first.
+- Preserve unrelated uncommitted changes and edit around them—never discard, revert, or overwrite them.
+- **Functional code** (runtime behavior, public interfaces, data writes, dependencies, migrations, production config, business logic): state the modification plan, possible side effects, and meaningful alternatives before editing. Explicit user requests for a specific change count as approval; ask first when scope is ambiguous, destructive, or has materially different trade-offs.
+- **Non-functional changes** (docs, tests, explanatory config, non-destructive checks, minor formatting that does not alter runtime behavior) may be applied directly.
 
 ## Terminology
 
-Use these terms consistently when discussing Pi concepts. If an ambiguous Pi-related term affects implementation, ask for clarification.
-
-- Pi: A minimal terminal coding harness extended through TypeScript extensions, skills, prompt templates, themes, and Pi packages.
-- 扩展 (`Extensions`): TypeScript modules that change Pi behavior through the official extension API.
-- 技能 (`Skills`): On-demand workflow packages with their own instructions and optional assets.
+Use these terms consistently; ask for clarification if an ambiguous Pi-related term affects implementation:
+- `Pi`: Minimal terminal coding harness extended via TypeScript extensions, skills, prompt templates, themes, and Pi packages.
+- 扩展 (`Extensions`): TypeScript modules that customize Pi behavior through the official extension API.
+- 技能 (`Skills`): On-demand workflow packages with instructions and optional assets.
 - 提示词模板 (`Prompt Templates`): Reusable Markdown prompts.
 - 规则文件 (`Rule Files`): Startup context files such as `AGENTS.md` and `CLAUDE.md`.
 - 会话 (`Sessions`): Saved conversation history with branching support.
-
-## Priority
-
-1. Current user instruction
-2. Nearest applicable project or directory rule file
-3. This file
-4. Default Pi behavior

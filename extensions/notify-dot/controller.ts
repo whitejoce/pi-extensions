@@ -1,6 +1,14 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { FocusPresence, FocusSource } from "./focus-input.js";
-import { createPresenceProbe } from "./presence-probe.js";
+import { createPresenceProbe, inWindowsTerminal } from "./presence-probe.js";
+
+/** Windows Terminal OSC 9;4 progress states: 0=clear, 2=error(red), 3=indeterminate, 4=warning(yellow). */
+type ProgressState = 0 | 2 | 3 | 4;
+
+function progressEnabled(): boolean {
+	if (["off", "0", "false"].includes((process.env.PI_NOTIFY_DOT_PROGRESS ?? "").toLowerCase())) return false;
+	return inWindowsTerminal();
+}
 
 const MARKERS = {
 	done: { glyph: "●", rank: 0 },
@@ -35,6 +43,9 @@ export function createNotificationController(effects: Effects) {
 	let focusReported = false;
 	let lastInputAt: number | undefined;
 	let activeMarker: Marker | undefined;
+	let progressState: ProgressState = 0;
+	let running = false;
+	let promptActive = false;
 	let compacted = false;
 	let lastTurnErrored = false;
 	let lastCtx: ExtensionContext | undefined;
@@ -44,6 +55,15 @@ export function createNotificationController(effects: Effects) {
 	// Ending a prompt expires only that prompt, not independent completion work.
 	let promptGeneration = 0;
 	const foregroundProbe = createPresenceProbe(effects.debug);
+
+	function setProgress(next: ProgressState): void {
+		if (!lastCtx || lastCtx.mode !== "tui") return;
+		if (next !== 0 && !progressEnabled()) return;
+		if (progressState === next) return;
+		progressState = next;
+		effects.write(`\x1b]9;4;${next}\x07`);
+		effects.debug(`progress ${next}`);
+	}
 
 	function invalidatePending(): void {
 		generation++;
@@ -80,6 +100,7 @@ export function createNotificationController(effects: Effects) {
 	function acknowledge(): void {
 		invalidatePending();
 		clearMarker();
+		if (!running && !promptActive) setProgress(0);
 	}
 
 	function focusChanged(next: FocusPresence, source: FocusSource): void {
@@ -123,21 +144,32 @@ export function createNotificationController(effects: Effects) {
 
 	function resetSession(): void {
 		// Presence belongs to the terminal lifecycle and survives session changes.
+		running = false;
+		promptActive = false;
 		invalidatePending();
 		clearMarker();
+		setProgress(0);
 	}
 
 	function resetRun(): void {
+		running = true;
 		clearMarker();
 		invalidatePending();
 		lastTurnErrored = false;
 		compacted = false;
+		setProgress(promptActive ? 4 : 3);
 	}
 
 	function settle(aborted: boolean): void {
-		if (aborted) { compacted = false; return; }
+		running = false;
+		if (aborted) {
+			compacted = false;
+			if (!promptActive) setProgress(0);
+			return;
+		}
 		const marker = lastTurnErrored ? "error" : compacted ? "compacted" : "done";
 		compacted = false;
+		if (!promptActive) setProgress(lastTurnErrored ? 2 : 0);
 		effects.debug(`settled marker=${MARKERS[marker].glyph} focusReported=${focusReported} lastInputAge=${
 			lastInputAt === undefined ? "n/a" : `${Date.now() - lastInputAt}ms`
 		}`);
@@ -145,27 +177,35 @@ export function createNotificationController(effects: Effects) {
 	}
 
 	function startPrompt(kind: string): void {
+		promptActive = true;
+		setProgress(4);
 		const prompt = ++promptGeneration;
 		requestMarker(kind === "confirm" ? "auth" : "ask", () => prompt === promptGeneration);
 	}
 
 	function endPrompt(): void {
+		promptActive = false;
 		promptGeneration++;
 		if (activeMarker === "auth" || activeMarker === "ask") clearMarker();
+		setProgress(running ? 3 : 0);
 	}
 
 	function dispose(ctx: ExtensionContext): void {
 		generation++;
+		running = false;
+		promptActive = false;
 		foregroundProbe.dispose();
 		if (ctx.mode === "tui") {
 			lastCtx = ctx;
 			clearMarker();
+			setProgress(0);
 		}
 		sessionKey = undefined;
 		presence = "unknown";
 		focusReported = false;
 		lastInputAt = undefined;
 		activeMarker = undefined;
+		progressState = 0;
 		compacted = false;
 		lastTurnErrored = false;
 	}

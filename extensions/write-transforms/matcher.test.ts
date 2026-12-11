@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { planEdits } from "./matcher.js";
+import { detectLineEnding, planEdits } from "./matcher.js";
 
 const edit = (source: string, oldText: string, newText: string) =>
   planEdits(source, [{ oldText, newText }], "case.txt");
@@ -43,5 +43,26 @@ assert.throws(() => planEdits("abc", [], "case.txt"), /at least one/);
 assert.throws(() => edit("abc", " \t", "x"), /No match/);
 assert.equal(edit("one  \r\ntwo\t\nthree", "one", "ONE").content, "ONE  \r\ntwo\t\nthree");
 assert.equal(edit("a\rb", "a\rb", "x").content, "x", "bare CR is literal, not a normalized newline");
+
+// Majority-vote CRLF/LF detection (first 4096 chars; ties fall back to first newline).
+assert.equal(detectLineEnding("first\nsecond\r\nthird\r\nfourth\r\n"), "\r\n");
+assert.equal(detectLineEnding("first\r\nsecond\nthird\nfourth\n"), "\n");
+assert.equal(detectLineEnding("a\r\nb\nc"), "\r\n", "1:1 tie follows first newline");
+
+// Ambiguity diagnostics list occurrence line numbers and previews (capped at 5 + ellipsis).
+assert.throws(
+  () => edit("row1\ntarget\nrow3\ntarget\nrow5\ntarget\n", "target", "X"),
+  /Ambiguous.*3 times.*lines 2, 4, 6[\s\S]*L2: target[\s\S]*L6: target/,
+);
+assert.throws(
+  () => edit("dup\n".repeat(7), "dup", "X"),
+  /more than 5 times.*lines 1, 2, 3, 4, 5, …/,
+);
+
+// No-match diagnostics include closest match line number, similarity and expected/actual diff lines.
+assert.throws(
+  () => edit("alpha\nconst value = 42;\nomega\n", "const value = 43;", "const value = 99;"),
+  /No match[\s\S]*Closest match at line 2 \(\d+% similar\):[\s\S]*- L2 \(expected\): const value = 43;[\s\S]*\+ L2 \(actual\):   const value = 42;/,
+);
 
 console.log("write-transforms matcher tests passed");

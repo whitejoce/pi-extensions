@@ -165,7 +165,7 @@ try {
   assert.equal(latest(), "TPS —");
   start(); update("text_delta", "x"); now += 1000;
   call("message_end", assistant(0));
-  assert.equal(latest(), "0 tok/s");
+  assert.equal(latest(), "TPS —", "zero output tokens after real deltas indicates unreported usage");
 
   // Hidden reasoning and redacted thinking don't share the measured text window.
   start(); update("text_delta", "answer"); now += 1000;

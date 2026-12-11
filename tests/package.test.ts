@@ -14,7 +14,7 @@ const checkout = join(root, "checkout");
 const relocated = join(root, "搬移后的包");
 const agentDir = join(root, "personal-agent");
 const cwd = join(root, "work");
-const envNames = ["PI_CODING_AGENT_DIR", "PI_OFFLINE", "PI_NOTIFY_DOT", "PI_NOTIFY_DOT_DEBUG", "PI_NOTIFY_DOT_PROBE", "WT_SESSION"];
+const envNames = ["PI_CODING_AGENT_DIR", "PI_OFFLINE", "PI_NOTIFY_DOT", "PI_NOTIFY_DOT_DEBUG", "PI_NOTIFY_DOT_PROBE", "WT_SESSION", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "TMUX", "STY"];
 const environment = new Map(envNames.map((name) => [name, process.env[name]]));
 
 try {
@@ -27,7 +27,7 @@ try {
   renameSync(checkout, relocated);
   process.env.PI_CODING_AGENT_DIR = agentDir;
   process.env.PI_OFFLINE = "1";
-  for (const name of ["PI_NOTIFY_DOT", "PI_NOTIFY_DOT_DEBUG", "PI_NOTIFY_DOT_PROBE"]) delete process.env[name];
+  for (const name of ["PI_NOTIFY_DOT", "PI_NOTIFY_DOT_DEBUG", "PI_NOTIFY_DOT_PROBE", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "TMUX", "STY"]) delete process.env[name];
   process.env.WT_SESSION = "package-test";
 
   const manifest = JSON.parse(readFileSync(join(relocated, "package.json"), "utf8"));

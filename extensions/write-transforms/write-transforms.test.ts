@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { link, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { link, mkdtemp, readFile, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
@@ -107,6 +107,14 @@ async function main(): Promise<void> {
       await h.call("edit", { path: bom, oldText: "a=2", newText: "a=3" });
       await h.call("edit", { path: bom, edits: JSON.stringify([{ oldText: "a=3", newText: "a=4" }]) });
       assert.match(await readFile(bom, "utf8"), /a=4/);
+
+      // Overwriting an existing CRLF+BOM file with write preserves both BOM and CRLF.
+      const ps1 = join(dir, "keep-bom-crlf.ps1");
+      await writeFile(ps1, "\uFEFFline1\r\nline2\r\nline3\r\n");
+      await h.call("read", { path: ps1 });
+      const rewritten = await h.call("write", { path: ps1, content: "new1\nnew2\n" });
+      assert.equal(await readFile(ps1, "utf8"), "\uFEFFnew1\r\nnew2\r\n");
+      assert.match(text(rewritten), /preserved existing UTF-8 BOM and CRLF/);
     }
 
     // Pagination, blank rows and truncation never earn unshown coverage.
@@ -147,6 +155,61 @@ async function main(): Promise<void> {
       assert.equal(readCoverage("x", { path: "", limit: 0 }), undefined);
     }
 
+    // Guarded pagination uses the native stream while hashing bytes beyond the displayed page.
+    {
+      const path = join(dir, "large-stream.txt");
+      // Cross a 64 KiB read boundary inside a UTF-8 code point.
+      const before = "\uFEFFstart\r\n" + "x".repeat(65525) + "中文\n" +
+        Array.from({ length: 5000 }, (_value, index) => `row-${index} abcdefghijklmnopqrstuvwxyz1234567890\n`).join("") + "last-target\n";
+      await writeFile(path, before);
+      let bufferReads = 0;
+      const h = harness(dir, { files: new FileAccess({
+        ...localFileIO,
+        readFile(file) { bufferReads++; return localFileIO.readFile(file); },
+      }) });
+      const read = await h.call("read", { path, limit: 1 });
+      assert.match(text(read), /start/);
+      assert.equal(bufferReads, 0, "large paginated reads must not call readFile");
+      const edits = [{ oldText: "start", newText: "start\nnew line" }, { oldText: "last-target", newText: "new-end" }];
+      const edited = await h.call("edit", { path, edits });
+      const after = before.replace("start", "start\r\nnew line").replace("last-target", "new-end");
+      assert.equal(await readFile(path, "utf8"), after);
+      const fullDiff = generateDiffString(before.replaceAll("\r\n", "\n"), after.replaceAll("\r\n", "\n"));
+      assert.equal(edited.details.diff, fullDiff.diff);
+      assert.equal(edited.details.patch, generateUnifiedPatch(path, before, after));
+
+      // Bytes beyond the page must still be validated.
+      const invalid = join(dir, "invalid-stream-tail.txt");
+      await writeFile(invalid, Buffer.concat([Buffer.from(before), Buffer.from([0xe4, 0xb8])]));
+      await assert.rejects(() => h.call("read", { path: invalid, limit: 1 }), /Invalid UTF-8/);
+    }
+
+    // A change during streaming invalidates the read even if the visible page was already captured.
+    {
+      const path = join(dir, "racing-stream.txt");
+      const before = "before\n" + "middle\n".repeat(12_000) + "old\n";
+      await writeFile(path, before);
+      const h = harness(dir, { files: new FileAccess({
+        ...localFileIO,
+        async openRead(file) {
+          const handle = await localFileIO.openRead!(file);
+          return { ...handle, async *chunks() {
+            let first = true;
+            for await (const chunk of handle.chunks()) {
+              yield chunk;
+              if (first) {
+                first = false;
+                await writeFile(file, before.slice(0, -4) + "new\n");
+                await utimes(file, new Date(0), new Date(0));
+              }
+            }
+          } };
+        },
+      }) });
+      await assert.rejects(() => h.call("read", { path, limit: 1 }), /changed while reading/);
+      await assert.rejects(() => h.call("edit", change(path, "new", "next")), /Read required/);
+    }
+
     // External changes revoke the old observation; matching failures do not.
     {
       const h = harness(dir);
@@ -174,6 +237,7 @@ async function main(): Promise<void> {
       let intercept = true;
       const io: FileIO = {
         ...localFileIO,
+        openRead: undefined,
         async readFile(file) {
           const bytes = await localFileIO.readFile(file);
           if (!intercept) return bytes;
@@ -205,6 +269,7 @@ async function main(): Promise<void> {
         ["overlong-codepoint", Buffer.from([0x61, 0xc0, 0xaf])],
         ["utf16-le-bom", Buffer.from([0xff, 0xfe, 0x61, 0])],
         ["utf16-be-bom", Buffer.from([0xfe, 0xff, 0, 0x61])],
+        ["nul-byte-binary", Buffer.from([0x61, 0x00, 0x62, 0x00])],
       ] as const) {
         const path = join(dir, label + ".txt");
         await writeFile(path, bytes);
@@ -394,6 +459,7 @@ async function main(): Promise<void> {
       let pause = false;
       const io: FileIO = {
         ...localFileIO,
+        openRead: undefined,
         async readFile(file) {
           const bytes = await localFileIO.readFile(file);
           if (pause) { pause = false; captured.resolve(); await release.promise; }
@@ -530,6 +596,10 @@ async function main(): Promise<void> {
     }
 
     assert.equal(resolveToolPath("@./a.txt", dir), join(dir, "a.txt"));
+    if (process.platform === "win32") {
+      assert.equal(pathKey("\\\\?\\C:\\Repo\\File.ts"), "c:\\repo\\file.ts");
+      assert.equal(pathKey("\\\\?\\UNC\\Server\\Share\\a.txt"), "\\\\server\\share\\a.txt");
+    }
     const key = pathKey(await realpath(dir));
     const store = new ObservationStore();
     const oldToken = store.token(key);

@@ -2,7 +2,6 @@ import { readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import {
-  BorderedLoader,
   buildSessionContext,
   convertToLlm,
   serializeConversation,
@@ -10,8 +9,10 @@ import {
   type ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
 
+import { withCommandLoader } from "./shared/command-loader.js";
 import { assistantText, commandModel, commandOperation, completeCommand } from "./shared/model-call.js";
 import { buildTopicDigest, dropSlashCommandMessages, generateSessionName } from "./shared/session-name.js";
+import { ensureUsdSchema } from "./shared/usage.js";
 export { recordSummaryUsage } from "./shared/model-call.js";
 
 const MAX_FILENAME_BASE_LENGTH = 40;
@@ -235,6 +236,7 @@ const generateDocument = async (
 };
 
 export default function (pi: ExtensionAPI) {
+  pi.on("session_start", (_event, ctx) => ensureUsdSchema(pi, ctx));
   const operation = commandOperation(pi, "/summary 正在处理，请先等待或按 Esc 取消后再切换会话/分支");
   pi.registerCommand("summary", {
     description: "无参数保存最近一次助手回复；/summary [要求] 用当前模型生成完整会话文档",
@@ -265,7 +267,7 @@ export default function (pi: ExtensionAPI) {
         }
 
         const existingName = pi.getSessionName();
-        const controller = operation.begin();
+        const controller = operation.begin(requested.mode === "generate" ? 300_000 : 60_000);
         type PreparedDocument = { title: string; content: string };
         const prepareDocument = async (): Promise<PreparedDocument | undefined> => {
           let title = existingName;
@@ -286,21 +288,13 @@ export default function (pi: ExtensionAPI) {
           return content ? { title, content } : undefined;
         };
         try {
-          let prepared: PreparedDocument | undefined;
-          if (ctx.mode === "tui" && (!existingName || requested.mode === "generate")) {
-            const result = await ctx.ui.custom<{ document?: PreparedDocument; error?: unknown }>((tui, theme, _keys, done) => {
-              const loader = new BorderedLoader(tui, theme, requested.mode === "save"
-                ? "生成标题并保存回复（Esc 取消）" : "生成标题与会话文档（Esc 取消）");
-              loader.onAbort = () => controller.abort();
-              // Wait for cancellation settlement so billed partial usage is
-              // recorded before the command/session is allowed to move on.
-              void prepareDocument().then(document => done({ document }), error => done({ error }));
-              return loader;
-            });
-            if (result.error && !controller.signal.aborted) throw result.error;
-            prepared = result.document;
-          } else {
-            prepared = await prepareDocument();
+          const prepared = ctx.mode === "tui" && (!existingName || requested.mode === "generate")
+            ? await withCommandLoader(ctx, requested.mode === "save" ? "生成标题并保存回复" : "生成标题与会话文档",
+              controller, prepareDocument)
+            : await prepareDocument();
+          if (operation.didTimeout(controller)) {
+            ctx.ui.notify("/summary 请求超时，已取消", "warning");
+            return;
           }
           if (controller.signal.aborted || !prepared) {
             ctx.ui.notify("/summary 已取消", "info");
@@ -315,6 +309,10 @@ export default function (pi: ExtensionAPI) {
           }
           ctx.ui.notify(`${requested.mode === "save" ? "已保存最近一次助手回复" : "已生成完整 Markdown 文档"}：${filePath}`, "info");
         } catch (error) {
+          if (operation.didTimeout(controller)) {
+            ctx.ui.notify("/summary 请求超时，已取消", "warning");
+            return;
+          }
           if (!controller.signal.aborted) throw error;
           ctx.ui.notify("/summary 已取消", "info");
           return;

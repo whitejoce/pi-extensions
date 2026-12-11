@@ -1,5 +1,26 @@
 import { execFile, spawn } from "node:child_process";
+import { lstatSync } from "node:fs";
 import { basename } from "node:path";
+
+const resolvedPowerShellCache = new Map<string, string>();
+
+/** Probe cached executable without following reparse points (avoids EACCES on Store WindowsApps aliases). */
+function cachedExecutableExists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    return code === "EACCES" || code === "EPERM";
+  }
+}
+
+function envPathValue(env: NodeJS.ProcessEnv): string {
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toUpperCase() === "PATH" && typeof value === "string") return value;
+  }
+  return "";
+}
 
 /** Resolve the configured interpreter without evaluating the inspected source. */
 export async function resolvePowerShell7(env: NodeJS.ProcessEnv = process.env, signal?: AbortSignal): Promise<string> {
@@ -8,6 +29,9 @@ export async function resolvePowerShell7(env: NodeJS.ProcessEnv = process.env, s
   if (/^powershell(?:\.exe)?$/i.test(basename(executable))) {
     throw new Error("Windows PowerShell 5.1 is unsupported. Use pwsh 7+; PI_POWERSHELL_EXE must point to pwsh.");
   }
+  const cacheKey = `${executable}\0${envPathValue(env)}`;
+  const cached = resolvedPowerShellCache.get(cacheKey);
+  if (cached && cachedExecutableExists(cached)) return cached;
   return new Promise((resolve, reject) => {
     execFile(executable, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
       "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); [Console]::WriteLine(('{0}|{1}|{2}' -f $PSVersionTable.PSEdition, $PSVersionTable.PSVersion.Major, ([IO.Path]::Combine($PSHOME, 'pwsh.exe'))))"],
@@ -17,7 +41,9 @@ export async function resolvePowerShell7(env: NodeJS.ProcessEnv = process.env, s
       if (!match || Number(match[1]) < 7) {
         reject(new Error("PowerShell Core 7+ is required; the configured interpreter failed version validation."));
       } else {
-        resolve(match[2].trim());
+        const resolved = match[2].trim();
+        resolvedPowerShellCache.set(cacheKey, resolved);
+        resolve(resolved);
       }
     });
   });

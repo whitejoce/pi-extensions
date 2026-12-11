@@ -111,7 +111,10 @@ assert.match(undecided.structuredContent.error, /"deepseek" or "anysearch"/);
 assert.doesNotMatch(undecided.structuredContent.error, /current state|State revision/);
 assert.equal(denied.isError, true); assert.equal(denied.structuredContent.ok, false);
 validateToolArguments({ name: "output", parameters: tools.get("web_search").outputSchema } as any, { name: "output", arguments: denied.structuredContent } as any);
-const prompt = events.get("before_agent_start")!({ systemPrompt: "base" }).systemPrompt;
+const beforeSections: Record<string, string> = {};
+const beforeResult = events.get("before_agent_start")!({ systemPrompt: "base", systemPromptOptions: { sections: beforeSections } });
+assert.equal(beforeResult, undefined, "web-search must write systemPromptOptions.sections.web_search without forcing systemPrompt");
+const prompt = beforeSections.web_search;
 assert.match(prompt, /Mode: Auto/); assert.match(prompt, /Available: deepseek, anysearch/);
 assert.match(prompt, /rev \d+, informational only/); assert.doesNotMatch(prompt, /Pass route_revision|Web Search routing:/);
 assert.match(prompt, /provider is required when multiple providers are available/);
@@ -180,11 +183,11 @@ try {
   assert.doesNotMatch(text, /web_search\.json/);
   assert.match(text, /Ctrl\+S save/); assert.doesNotMatch(text, /DEMO|Changes not applied|AnySearch\*/);
   assert.ok(lines.every(line => visibleWidth(line) <= 104));
-  view.handleInput("?");
+  view.handleInput("\x1b[47:63;2u"); // Kitty CSI-u: Shift+/ -> '?'
   const helpText = view.render(104).map(stripTerminalSequences).join("\n");
-  assert.match(helpText, /web_search\.json/);
+  assert.match(helpText.replace(/\n/g, ""), /web_search\.json/);
   assert.match(helpText, /POST \/v1\/responses/);
-  view.handleInput("?");
+  view.handleInput("\x1b[27;2;63~"); // xterm modifyOtherKeys: '?' closes help
   view.handleInput("\x1b[Z"); // Shift+Tab -> deepseek
   const dsText = view.render(104).map(stripTerminalSequences).join("\n");
   assert.match(dsText, /Search results\s+8$/m);

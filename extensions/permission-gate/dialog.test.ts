@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import type { ExtensionUIContext, Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { GateConfirmComponent, overlayDecision, type GateDialogData } from "./dialog.js";
+import { DEFAULT_APPROVAL_GUARD_MS, GateConfirmComponent, overlayDecision, type GateDialogData } from "./dialog.js";
 import { buildCommandPreview } from "./policy.js";
 
 const theme = {
@@ -27,7 +27,7 @@ const data: GateDialogData = {
 // 键位映射：n/Enter=阻止（安全默认），y=允许一次，a=会话允许，esc=取消；首决策生效。
 const outcomes: string[] = [];
 const press = (key: string) => {
-  const comp = new GateConfirmComponent({ theme, data, onDone: (o) => outcomes.push(o) });
+  const comp = new GateConfirmComponent({ theme, data, approvalGuardMs: 0, onDone: (o) => outcomes.push(o) });
   comp.handleInput(key);
 };
 press("n");
@@ -36,27 +36,54 @@ press("a");
 press("\x1b");
 press("\r");
 press("N");
-assert.deepEqual(outcomes, ["rejected", "allowed-once", "allowed-session", "cancelled", "rejected", "rejected"]);
-const once = new GateConfirmComponent({ theme, data, onDone: (o) => outcomes.push(o) });
+press("\x1b[121u"); // Kitty CSI-u: y
+press("\x1b[110:78;2u"); // Kitty CSI-u: Shift+N
+press("\x1b[27;2;65~"); // xterm modifyOtherKeys: Shift+A
+assert.deepEqual(outcomes, [
+  "rejected", "allowed-once", "allowed-session", "cancelled", "rejected", "rejected",
+  "allowed-once", "rejected", "allowed-session",
+]);
+const once = new GateConfirmComponent({ theme, data, approvalGuardMs: 0, onDone: (o) => outcomes.push(o) });
 once.handleInput("y");
 once.handleInput("a");
 assert.equal(outcomes[outcomes.length - 1], "allowed-once");
 
 // ←/→ 选择 + ⏎ 确认选中项（钳位；选中项仅颜色区分，无额外标记）
-const clamp = new GateConfirmComponent({ theme, data, onDone: (o) => outcomes.push(o) });
+const clamp = new GateConfirmComponent({ theme, data, approvalGuardMs: 0, onDone: (o) => outcomes.push(o) });
 clamp.handleInput("\x1b[D"); // ← 在首位：钳位不动
 clamp.handleInput("\r"); // 确认默认选中 → 阻止
 assert.equal(outcomes[outcomes.length - 1], "rejected");
-const step1 = new GateConfirmComponent({ theme, data, onDone: (o) => outcomes.push(o) });
+const step1 = new GateConfirmComponent({ theme, data, approvalGuardMs: 0, onDone: (o) => outcomes.push(o) });
 step1.handleInput("\x1b[C"); // → 允许一次
 step1.handleInput("\r");
 assert.equal(outcomes[outcomes.length - 1], "allowed-once");
-const step2 = new GateConfirmComponent({ theme, data, onDone: (o) => outcomes.push(o) });
+const step2 = new GateConfirmComponent({ theme, data, approvalGuardMs: 0, onDone: (o) => outcomes.push(o) });
 step2.handleInput("\x1b[C");
 step2.handleInput("\x1b[C"); // → 本会话允许
 step2.handleInput("\x1b[C"); // 末位：钳位不动
 step2.handleInput("\r");
 assert.equal(outcomes[outcomes.length - 1], "allowed-session");
+
+// 防误触保护窗：挂载 450ms 内忽略 y/a/右移后回车，但 n/回车(阻止)/Esc 始终立即响应。
+let clock = 1000;
+const guardedOutcomes: string[] = [];
+const guarded = new GateConfirmComponent({ theme, data, now: () => clock, onDone: (o) => guardedOutcomes.push(o) });
+guarded.handleInput("y");
+guarded.handleInput("a");
+guarded.handleInput("\x1b[C");
+guarded.handleInput("\r");
+assert.deepEqual(guardedOutcomes, [], "approvals within guard window are ignored");
+clock += DEFAULT_APPROVAL_GUARD_MS - 1;
+guarded.handleInput("y");
+assert.deepEqual(guardedOutcomes, [], "still guarded 1ms before threshold");
+clock += 1;
+guarded.handleInput("y");
+assert.deepEqual(guardedOutcomes, ["allowed-once"], "approval succeeds once guard window elapses");
+const immediateCancel: string[] = [];
+new GateConfirmComponent({ theme, data, now: () => 1000, onDone: (o) => immediateCancel.push(o) }).handleInput("\x1b");
+new GateConfirmComponent({ theme, data, now: () => 1000, onDone: (o) => immediateCancel.push(o) }).handleInput("n");
+new GateConfirmComponent({ theme, data, now: () => 1000, onDone: (o) => immediateCancel.push(o) }).handleInput("\r");
+assert.deepEqual(immediateCancel, ["cancelled", "rejected", "rejected"], "cancel and reject are never delayed");
 
 // 渲染：2 边线 + 标题 + 3 命令行 + 信息行 + 键位行 = 8 行，且全部不超过给定宽度。
 const comp = new GateConfirmComponent({ theme, data, onDone: () => {} });
@@ -101,7 +128,7 @@ const ui = {
     });
   },
 } as unknown as Pick<ExtensionUIContext, "custom">;
-const decision = overlayDecision(ui, data);
+const decision = overlayDecision(ui, data, undefined, { approvalGuardMs: 0 });
 await Promise.resolve();
 interacted!.handleInput("a");
 assert.equal(await decision, "allowed-session");
@@ -119,7 +146,7 @@ const uiDone = {
       });
     }),
 } as unknown as Pick<ExtensionUIContext, "custom">;
-const donePending = overlayDecision(uiDone, data);
+const donePending = overlayDecision(uiDone, data, undefined, { approvalGuardMs: 0 });
 await Promise.resolve();
 decided!.handleInput("y");
 assert.equal(await donePending, "allowed-once");
@@ -141,7 +168,7 @@ assert.equal(await overlayDecision(ui, data, AbortSignal.abort()), "cancelled");
 // Readiness dialogs expose only cancel/once in rendering, navigation and direct keys.
 const readyData = { ...single, allowSession: false, onceLabel: "已就绪，执行一次", rejectLabel: "取消此次（默认）" };
 const readyOutcomes: string[] = [];
-const ready = new GateConfirmComponent({ theme, data: readyData, onDone: o => readyOutcomes.push(o) });
+const ready = new GateConfirmComponent({ theme, data: readyData, approvalGuardMs: 0, onDone: o => readyOutcomes.push(o) });
 const readyLines = ready.render(160).join("\n");
 assert.ok(!readyLines.includes("[a]"));
 assert.ok(readyLines.includes("已就绪，执行一次"));

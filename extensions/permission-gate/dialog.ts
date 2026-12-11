@@ -15,7 +15,7 @@
  */
 
 import type { Component, TUI } from "@earendil-works/pi-tui";
-import { matchesKey, sliceByColumn, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { decodePrintableKey, matchesKey, sliceByColumn, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { ExtensionUIContext, Theme } from "@earendil-works/pi-coding-agent";
 import type { CommandPreview, GateSeverity } from "./policy.js";
 
@@ -41,6 +41,18 @@ function formatBytes(bytes: number): string {
   return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
 }
 
+export const DEFAULT_APPROVAL_GUARD_MS = 450;
+
+export interface GateConfirmOptions {
+  tui?: TUI;
+  theme: Theme;
+  data: GateDialogData;
+  onDone: (outcome: GateUserOutcome) => void;
+  /** Minimum delay after dialog mount before approving keys (`y`/`a`/`Enter` on approval) take effect. */
+  approvalGuardMs?: number;
+  now?: () => number;
+}
+
 export class GateConfirmComponent implements Component {
   private readonly options: Array<{ key: string; label: string; outcome: GateUserOutcome }>;
 
@@ -48,19 +60,29 @@ export class GateConfirmComponent implements Component {
   private readonly theme: Theme;
   private readonly data: GateDialogData;
   private readonly onDone: (outcome: GateUserOutcome) => void;
+  private readonly approvalGuardMs: number;
+  private readonly now: () => number;
+  private readonly openedAt: number;
   private finished = false;
   private selectedIndex = 0;
 
-  constructor(opts: { tui?: TUI; theme: Theme; data: GateDialogData; onDone: (outcome: GateUserOutcome) => void }) {
+  constructor(opts: GateConfirmOptions) {
     this.tui = opts.tui;
     this.theme = opts.theme;
     this.data = opts.data;
     this.onDone = opts.onDone;
+    this.approvalGuardMs = opts.approvalGuardMs ?? DEFAULT_APPROVAL_GUARD_MS;
+    this.now = opts.now ?? (() => performance.now());
+    this.openedAt = this.now();
     this.options = [
       { key: "n", label: opts.data.rejectLabel ?? "阻止（默认）", outcome: "rejected" },
       { key: "y", label: opts.data.onceLabel ?? "允许一次", outcome: "allowed-once" },
     ];
     if (opts.data.allowSession !== false) this.options.push({ key: "a", label: "本会话允许", outcome: "allowed-session" });
+  }
+
+  private canApproveNow(): boolean {
+    return this.now() - this.openedAt >= this.approvalGuardMs;
   }
 
   handleInput(data: string): void {
@@ -69,10 +91,15 @@ export class GateConfirmComponent implements Component {
     else if (matchesKey(data, "left")) this.moveSelection(-1);
     else if (matchesKey(data, "right")) this.moveSelection(1);
     else if (matchesKey(data, "return")) {
-      this.finish(this.options[this.selectedIndex]?.outcome ?? "rejected");
+      const outcome = this.options[this.selectedIndex]?.outcome ?? "rejected";
+      if ((outcome === "allowed-once" || outcome === "allowed-session") && !this.canApproveNow()) return;
+      this.finish(outcome);
     } else {
-      const option = this.options.find(option => option.key === data.toLowerCase());
-      if (option) this.finish(option.outcome);
+      const printable = decodePrintableKey(data) ?? (data.length === 1 && data.charCodeAt(0) >= 32 ? data : undefined);
+      const option = printable ? this.options.find(option => option.key === printable.toLowerCase()) : undefined;
+      if (!option) return;
+      if ((option.outcome === "allowed-once" || option.outcome === "allowed-session") && !this.canApproveNow()) return;
+      this.finish(option.outcome);
     }
   }
 
@@ -179,6 +206,7 @@ export async function overlayDecision(
   ui: Pick<ExtensionUIContext, "custom">,
   data: GateDialogData,
   signal?: AbortSignal,
+  options?: Pick<GateConfirmOptions, "approvalGuardMs" | "now">,
 ): Promise<GateOutcome> {
   if (signal?.aborted) return "cancelled";
   return new Promise<GateOutcome>((resolve) => {
@@ -200,7 +228,10 @@ export async function overlayDecision(
       ui.custom<GateUserOutcome>(
         (_tui, theme, _kb, done) => {
           doneRef = done;
-          const component = new GateConfirmComponent({ tui: _tui, theme, data, onDone: complete });
+          const component = new GateConfirmComponent({
+            tui: _tui, theme, data, onDone: complete,
+            approvalGuardMs: options?.approvalGuardMs, now: options?.now,
+          });
           // 工厂运行前已经 abort/结束：立即收尾，不留孤儿 overlay。
           if (settled) complete("cancelled");
           return component;

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runProcess, shutdownProcesses } from "./process.js";
+import { cleanupStaleLogs, runProcess, shutdownProcesses } from "./process.js";
 import { ProcessExecutionError, type ExecutionState } from "./execution.js";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-process-test-"));
@@ -42,6 +42,32 @@ try {
   assert.equal(disk.logPath, undefined);
   assert.match(disk.logWarning!, /unavailable/);
   assert.match(disk.output, /still-completed/);
+
+  // Lazy logging: small clean runs skip disk allocation; overflow spills full output cleanly.
+  const lazyDir = mkdtempSync(join(dir, "lazy-"));
+  const lazySmall = await run("console.log('small-ok');", { log: "lazy", lazyLogThresholdBytes: 1024, logDirectory: lazyDir });
+  assert.equal(lazySmall.exitCode, 0);
+  assert.equal(lazySmall.logPath, undefined, "small lazy run creates no temp log file");
+  const lazyBig = await run("console.log('A'.repeat(1500));console.log('END');", { log: "lazy", lazyLogThresholdBytes: 1024, logDirectory: lazyDir });
+  assert.equal(lazyBig.exitCode, 0);
+  assert.ok(lazyBig.logPath, "overflowing lazy run spills to disk");
+  const spilled = readFileSync(lazyBig.logPath!, "utf8");
+  assert.ok(spilled.includes("A".repeat(1500)) && spilled.includes("END"), "lazy spill retains initial bytes before threshold");
+
+  // Stale log cleanup removes old pi-run-script-*.log files while keeping recent and unrelated files.
+  const staleLog = join(lazyDir, "pi-run-script-old.log");
+  const freshLog = join(lazyDir, "pi-run-script-fresh.log");
+  const unrelated = join(lazyDir, "other.log");
+  writeFileSync(staleLog, "old");
+  writeFileSync(freshLog, "fresh");
+  writeFileSync(unrelated, "keep");
+  const ancient = new Date(Date.now() - 48 * 60 * 60 * 1000);
+  utimesSync(staleLog, ancient, ancient);
+  utimesSync(unrelated, ancient, ancient);
+  await cleanupStaleLogs(lazyDir, 24 * 60 * 60 * 1000);
+  assert.equal(existsSync(staleLog), false, "stale log removed");
+  assert.equal(existsSync(freshLog), true, "fresh log retained");
+  assert.equal(existsSync(unrelated), true, "unrelated file retained");
 
   if (process.platform === "win32") {
     const marker = join(dir, "orphan.txt");

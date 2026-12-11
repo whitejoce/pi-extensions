@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import notifyDot from "../notify-dot.js";
+import { inWindowsTerminal } from "./presence-probe.js";
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 type InputHandler = (data: string) => { consume?: boolean; data?: string } | undefined;
@@ -409,6 +410,48 @@ async function main(): Promise<void> {
 	fire("agent_settled", { type: "agent_settled", aborted: false }, makeCtx("print"));
 	assert.equal(writes.length, writesBefore, "print mode writes nothing");
 	assert.equal(lastTitle, undefined);
+
+	// inWindowsTerminal excludes SSH/tmux/screen even when WT_SESSION is forwarded.
+	assert.equal(inWindowsTerminal({ WT_SESSION: "guid" }), true);
+	assert.equal(inWindowsTerminal({ TERM_PROGRAM: "Windows_Terminal" }), true);
+	assert.equal(inWindowsTerminal({ WT_SESSION: "guid", SSH_CONNECTION: "1.2.3.4 1 2 3" }), false);
+	assert.equal(inWindowsTerminal({ WT_SESSION: "guid", TMUX: "/tmp/tmux-1000/default,1,0" }), false);
+	assert.equal(inWindowsTerminal({ WT_SESSION: "guid", STY: "1234.pts" }), false);
+
+	// Windows Terminal OSC 9;4 native progress/alert states.
+	const prevWt = process.env.WT_SESSION;
+	const prevSsh = process.env.SSH_CONNECTION;
+	const prevTmux = process.env.TMUX;
+	delete process.env.SSH_CONNECTION;
+	delete process.env.TMUX;
+	process.env.WT_SESSION = "wt-test-guid";
+	try {
+		boot();
+		fire("session_start", { type: "session_start", reason: "startup" });
+		const oscWrites = () => writes.filter((w) => w.startsWith("\x1b]9;4;"));
+		const baseCount = oscWrites().length;
+		fire("before_agent_start", { type: "before_agent_start", messageType: "user", prompt: "go" });
+		assert.deepEqual(oscWrites().slice(baseCount), ["\x1b]9;4;3\x07"], "running emits indeterminate progress");
+		fire("ui_prompt_start", { type: "ui_prompt_start", reason: "ui_prompt", kind: "confirm" });
+		assert.deepEqual(oscWrites().slice(baseCount), ["\x1b]9;4;3\x07", "\x1b]9;4;4\x07"], "prompt emits warning bar");
+		fire("ui_prompt_end", { type: "ui_prompt_end", reason: "ui_prompt" });
+		assert.deepEqual(oscWrites().slice(baseCount), ["\x1b]9;4;3\x07", "\x1b]9;4;4\x07", "\x1b]9;4;3\x07"], "prompt end resumes spinner while running");
+		settle("error");
+		assert.equal(oscWrites().at(-1), "\x1b]9;4;2\x07", "errored turn shows red alert bar");
+		input("\x1b[I");
+		assert.equal(oscWrites().at(-1), "\x1b]9;4;0\x07", "focus-in clears error bar");
+		fire("before_agent_start", { type: "before_agent_start", messageType: "user", prompt: "ok" });
+		assert.equal(oscWrites().at(-1), "\x1b]9;4;3\x07");
+		settle("stop");
+		assert.equal(oscWrites().at(-1), "\x1b]9;4;0\x07", "normal settle clears spinner");
+		fire("before_agent_start", { type: "before_agent_start", messageType: "user", prompt: "shutdown" });
+		fire("session_shutdown", { type: "session_shutdown", reason: "quit" });
+		assert.equal(oscWrites().at(-1), "\x1b]9;4;0\x07", "shutdown clears active progress bar");
+	} finally {
+		if (prevWt === undefined) delete process.env.WT_SESSION; else process.env.WT_SESSION = prevWt;
+		if (prevSsh === undefined) delete process.env.SSH_CONNECTION; else process.env.SSH_CONNECTION = prevSsh;
+		if (prevTmux === undefined) delete process.env.TMUX; else process.env.TMUX = prevTmux;
+	}
 
 		originalWrite("notify-dot: all assertions passed\n");
 	} finally {

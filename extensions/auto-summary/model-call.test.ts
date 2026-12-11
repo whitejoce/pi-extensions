@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import type { AssistantMessage, AssistantMessageEventStream, Model } from "@earendil-works/pi-ai";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, UsageRecord } from "@earendil-works/pi-coding-agent";
 import { assistantText, commandModel, commandOperation, completeCommand } from "../shared/model-call.js";
 
 const model = { provider: "new-api", id: "test", maxTokens: 100, contextWindow: 4096 } as Model<any>;
-const entries: Array<{ type: string; data: any }> = [];
-const pi = { appendEntry: (type: string, data: unknown) => entries.push({ type, data }) } as unknown as ExtensionAPI;
+const entries: UsageRecord[] = [];
+const pi = { appendUsage: (record: UsageRecord) => entries.push(record) } as unknown as ExtensionAPI;
 const stream = (result: () => Promise<AssistantMessage>) => ({ result }) as AssistantMessageEventStream;
 const response = (stopReason: "stop" | "error" | "aborted"): AssistantMessage => ({
   role: "assistant", provider: model.provider, model: model.id, stopReason,
@@ -30,8 +30,8 @@ for (const stopReason of ["stop", "error", "aborted"] as const) {
   const result = await completeCommand(pi, registry, model, "prompt", 64, signal);
   assert.equal(calls, 1, "no automatic retry, including error replies");
   assert.equal(result.stopReason, stopReason);
-  assert.equal(entries.at(-1)?.data.outcome, stopReason);
-  assert.equal(entries.at(-1)?.data.currency, "USD");
+  assert.equal(entries.at(-1)?.kind, "auto-summary");
+  assert.equal(entries.at(-1)?.note, stopReason === "stop" ? undefined : stopReason);
   assert.equal(assistantText(result), "第一行\n第二行");
 }
 
@@ -60,12 +60,11 @@ await completeCommand(pi, {
     responseModel: "concrete-model", usage: { ...response("stop").usage,
       cost: { ...response("stop").usage.cost, total: 3, totalFromProvider: true } } })),
 }, model, "prompt", 64, new AbortController().signal);
-assert.equal(entries.at(-1)?.data.provider, "routed-usd");
-assert.equal(entries.at(-1)?.data.model, "resolved-model");
-assert.equal(entries.at(-1)?.data.currency, "USD", "usage follows the resolved response provider");
-assert.equal(entries.at(-1)?.data.responseModel, "concrete-model", "preserve concrete metadata without replacing the requested identity");
-assert.equal(entries.at(-1)?.data.usage.cost.totalFromProvider, true);
-assert.equal(entries.at(-1)?.data.usage.cost.total, 3, "use billed total even when estimated components add to a different amount");
+assert.equal(entries.at(-1)?.provider, "routed-usd");
+assert.equal(entries.at(-1)?.model, "resolved-model");
+assert.equal(entries.at(-1)?.note, "concrete-model", "preserve concrete responseModel in native note without replacing the requested identity");
+assert.equal(entries.at(-1)?.usage.cost.totalFromProvider, true);
+assert.equal(entries.at(-1)?.usage.cost.total, 3, "use billed total even when estimated components add to a different amount");
 
 assert.equal(commandModel({ model, modelRegistry: { find: () => model } } as unknown as ExtensionContext), model);
 const fresh = { ...model, contextWindow: 8192 };
@@ -97,4 +96,17 @@ assert.equal(operation.isPending(), true, "late finalizers cannot release anothe
 operation.finish(second);
 assert.equal(events.get("session_before_switch")!({}, ctx), undefined);
 assert.equal(notices.length, 3);
+
+// Timeout watchdog aborts a hung command operation and distinguishes timeout from user cancel.
+const timedOp = commandOperation({ on() {} } as unknown as ExtensionAPI, "pending");
+const timedCtrl = timedOp.begin(25);
+await new Promise(resolve => setTimeout(resolve, 60));
+assert.equal(timedCtrl.signal.aborted, true);
+assert.equal(timedOp.didTimeout(timedCtrl), true);
+timedOp.finish(timedCtrl);
+const userCancelCtrl = timedOp.begin(5000);
+userCancelCtrl.abort();
+assert.equal(timedOp.didTimeout(userCancelCtrl), false);
+timedOp.finish(userCancelCtrl);
+
 console.log("shared command model, billing and lifecycle tests passed");

@@ -1,4 +1,4 @@
-import { shutdownProcesses } from "./run-script/process.js";
+import { cleanupStaleLogs, shutdownProcesses } from "./run-script/process.js";
 import {
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
@@ -11,7 +11,12 @@ export default function (pi: ExtensionAPI) {
   registerHarnessDiagnostics(pi);
   pi.on("session_shutdown", () => shutdownProcesses());
 
+  let cleanedStaleLogs = false;
   pi.on("session_start", (_event, ctx) => {
+    if (!cleanedStaleLogs) {
+      cleanedStaleLogs = true;
+      void cleanupStaleLogs();
+    }
     const tools = [observedShell(ctx.cwd, "bash", pi), observedShell(ctx.cwd, "powershell", pi)];
     for (const tool of tools) pi.registerTool({
       ...tool,
@@ -39,6 +44,6 @@ export default function (pi: ExtensionAPI) {
     let final: ExecutionState | undefined;
     return { operations: createPowerShellOperations(state => { final = state; record(state); }, () => {
       if (final?.status && final.status !== "exited") ctx?.ui?.notify(executionText(final), "warning");
-    }) };
+    }, { nonInteractive: false }) };
   });
 }

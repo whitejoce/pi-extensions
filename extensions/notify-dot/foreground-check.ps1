@@ -1,4 +1,4 @@
-# Foreground probe for notify-dot. Prints exactly one line: present | away | unknown
+﻿# Foreground probe for notify-dot. Prints exactly one line: present | away | unknown
 # Usage: foreground-check.ps1 [-ExpectedSuffix ' - <session> - <cwd>']
 #
 # Decision ladder (cheap first):
@@ -19,7 +19,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
-Add-Type -TypeDefinition @'
+$fgSource = @'
 using System;
 using System.Text;
 using System.Runtime.InteropServices;
@@ -29,6 +29,30 @@ public static class Fg {
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
 }
 '@
+
+if ($null -eq ('Fg' -as [type])) {
+	$hashBytes = [Text.Encoding]::UTF8.GetBytes("$fgSource`n$($PSVersionTable.PSVersion)")
+	$hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($hashBytes)).Substring(0, 16).ToLowerInvariant()
+	$cacheDll = [IO.Path]::Combine([IO.Path]::GetTempPath(), "pi-notify-fg-$hash.dll")
+	if ([IO.File]::Exists($cacheDll)) {
+		try { [void][Reflection.Assembly]::LoadFrom($cacheDll) } catch {}
+	}
+	if ($null -eq ('Fg' -as [type])) {
+		$tmpDll = [IO.Path]::Combine([IO.Path]::GetTempPath(), "pi-notify-fg-$hash.$([guid]::NewGuid().ToString('N')).tmp.dll")
+		try {
+			Add-Type -TypeDefinition $fgSource -OutputAssembly $tmpDll
+			try { [IO.File]::Move($tmpDll, $cacheDll) } catch {
+				if ([IO.File]::Exists($tmpDll)) { try { [IO.File]::Delete($tmpDll) } catch {} }
+			}
+			if ([IO.File]::Exists($cacheDll)) { [void][Reflection.Assembly]::LoadFrom($cacheDll) }
+		} catch {
+			if ([IO.File]::Exists($tmpDll)) { try { [IO.File]::Delete($tmpDll) } catch {} }
+		}
+	}
+	if ($null -eq ('Fg' -as [type])) {
+		Add-Type -TypeDefinition $fgSource
+	}
+}
 
 # Window-level fallback: is the foreground process an ancestor of this probe?
 function Test-ForegroundIsOurs([uint32] $FgPid) {

@@ -81,9 +81,14 @@ class CometWidget implements Component {
 		this.msgCount = msgCount;
 		this.info = info;
 		this.timer = setInterval(() => {
-			this.step++;
-			this.tui.requestRender();
+			try {
+				this.step++;
+				this.tui.requestRender();
+			} catch {
+				this.dispose();
+			}
 		}, TICK_MS);
+		this.timer.unref?.();
 	}
 
 	render(width: number): string[] {
@@ -247,10 +252,15 @@ export default function (pi: ExtensionAPI) {
 			syncBorder();
 			installedTui!.requestRender();
 			borderTimer = setInterval(() => {
-				activeStep++;
-				syncBorder();
-				installedTui?.requestRender();
+				try {
+					activeStep++;
+					syncBorder();
+					installedTui?.requestRender();
+				} catch {
+					clearBorderTimer();
+				}
 			}, TICK_MS);
+			borderTimer.unref?.();
 			return;
 		}
 

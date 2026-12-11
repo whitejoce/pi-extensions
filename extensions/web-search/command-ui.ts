@@ -1,5 +1,6 @@
-import { matchesKey } from "@earendil-works/pi-tui";
-import { BorderedLoader, type ExtensionCommandContext, type Theme } from "@earendil-works/pi-coding-agent";
+import { decodePrintableKey, matchesKey } from "@earendil-works/pi-tui";
+import type { ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
+import { withCommandLoader } from "../shared/command-loader.js";
 
 /** Pi owns the loader and focus; keep it open until cancellation actually settles. */
 export async function commandRequest<T>(
@@ -10,18 +11,14 @@ export async function commandRequest<T>(
   const signal = AbortSignal.any([shutdown, controller.signal, ...(ctx.signal ? [ctx.signal] : [])]);
   signal.throwIfAborted();
   if (ctx.mode !== "tui") return request(signal);
-  const result = await ctx.ui.custom<{ value?: T; error?: unknown }>((tui, theme, _kb, done) => {
-    const loader = new BorderedLoader(tui, theme, label + "（Esc 取消）");
-    loader.onAbort = () => controller.abort();
-    void request(signal).then(value => done({ value }), error => done({ error }));
-    return loader;
-  });
-  if (signal.aborted) {
-    if (!shutdown.aborted) ctx.ui.notify("/websearch 已取消", "info");
-    return undefined;
+  try {
+    const result = await withCommandLoader(ctx, label, controller, () => request(signal));
+    if (!signal.aborted) return result;
+  } catch (error) {
+    if (!signal.aborted) throw error;
   }
-  if ("error" in result) throw result.error;
-  return result.value;
+  if (!shutdown.aborted) ctx.ui.notify("/websearch 已取消", "info");
+  return undefined;
 }
 
 /** Full-screen results; native key matching also handles enhanced terminal key protocols. */
@@ -44,7 +41,8 @@ export async function showOverlay(
       render: (width: number) => [...lines(theme, width), "", theme.fg("dim", " " + hint)],
       invalidate() {},
       handleInput(data: string) {
-        if (matchesKey(data, "escape") || matchesKey(data, "enter") || data === "q") close();
+        const printable = decodePrintableKey(data) ?? (data.length === 1 && data.charCodeAt(0) >= 32 ? data : undefined);
+        if (matchesKey(data, "escape") || matchesKey(data, "enter") || matchesKey(data, "q") || printable === "q") close();
       },
       dispose() { signal.removeEventListener("abort", close); },
     };

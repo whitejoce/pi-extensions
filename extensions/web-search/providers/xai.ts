@@ -1,5 +1,6 @@
 import type { ProviderRequest, SearchAdapter, XDateWindow, XSearchOptions, XSearchParsed } from "../provider.js";
 import { ApiError, validateUrl } from "../response.js";
+import { describeNetworkError } from "../transport.js";
 import type { XSearchCitation } from "../types.js";
 
 export const DEFAULT_XAI_MODEL = "grok-4.7";
@@ -158,5 +159,5 @@ export const xai = {
     }
     return new ApiError(status, message, requestId);
   },
-  networkError: error => new ApiError(504, `xAI network error: ${(error as Error).message}`),
+  networkError: error => new ApiError(504, `xAI network error: ${describeNetworkError(error)}`),
 } as const satisfies SearchAdapter;

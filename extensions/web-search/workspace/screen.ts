@@ -1,5 +1,5 @@
 /** Production workspace: v1+ UI with Overview routing, dynamic Search workbench, and peer driver tabs. */
-import { Input, matchesKey, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
+import { decodePrintableKey, Input, matchesKey, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
 import { type ApplyOutcome, parseRequestLimit, ProviderManagerState } from "./state.js";
 import { searchCount } from "../config-schema.js";
 import { modeLabel, policySummary, providerLabel, searchModes } from "./policy.js";
@@ -10,6 +10,8 @@ import { SearchSession } from "./search-state.js";
 import { searchLines, capabilityLines } from "./search-view.js";
 
 const cell = (text: string, width: number) => truncateToWidth(text, Math.max(0, width), "…", true);
+const printableKey = (data: string): string | undefined =>
+  decodePrintableKey(data) ?? (data.length === 1 && data.charCodeAt(0) >= 32 ? data : undefined);
 
 export interface ProviderScreenOptions {
   badge?: string;
@@ -156,10 +158,12 @@ export class ProviderManagerScreen implements Component {
   }
 
   private searchInput(data: string): void {
+    const key = printableKey(data);
+    const lower = key?.toLowerCase();
     if (this.search.contextIndex !== undefined) {
       if (matchesKey(data, "backspace")) this.search.contextIndex = undefined;
-      else if (matchesKey(data, "delete") || data.toLowerCase() === "x") {
-        if (data === "X") this.search.clearContext();
+      else if (matchesKey(data, "delete") || lower === "x") {
+        if (key === "X") this.search.clearContext();
         else this.search.removeCurrentContextNote();
       } else if (matchesKey(data, "left") || matchesKey(data, "right")) {
         this.search.moveContext(matchesKey(data, "left") ? -1 : 1);
@@ -171,7 +175,7 @@ export class ProviderManagerScreen implements Component {
       return;
     }
 
-    if (data.toLowerCase() === "v") {
+    if (lower === "v") {
       this.search.showContext();
       this.scroll = 0;
       this.onChange();
@@ -196,9 +200,9 @@ export class ProviderManagerScreen implements Component {
 
     if (matchesKey(data, "ctrl+enter")) {
       void this.search.run(this.state.snapshot.activePolicy, this.state.snapshot.providers);
-    } else if (data.toLowerCase() === "a") {
+    } else if (lower === "a") {
       this.search.pushAllResultsToContext();
-    } else if (data.toLowerCase() === "x") {
+    } else if (lower === "x") {
       this.search.clearContext();
     } else if (this.keys.matches(data, "up") || this.keys.matches(data, "down")) {
       const dir = this.keys.matches(data, "up") ? -1 : 1;
@@ -308,7 +312,10 @@ export class ProviderManagerScreen implements Component {
       return;
     }
 
-    if (data === "?") {
+    const key = printableKey(data);
+    const lower = key?.toLowerCase();
+
+    if (key === "?") {
       this.help = !this.help;
       this.scroll = 0;
       this.onChange();
@@ -342,7 +349,7 @@ export class ProviderManagerScreen implements Component {
     }
 
     const currentProvider = this.state.snapshot.providers.find(p => p.id === this.page);
-    if (currentProvider?.driver === "anysearch" && data.toLowerCase() === "c") {
+    if (currentProvider?.driver === "anysearch" && lower === "c") {
       this.catalog = !this.catalog;
       if (this.catalog && !this.search.capabilities.length) void this.search.loadCapabilities();
       this.scroll = 0;
@@ -382,8 +389,8 @@ export class ProviderManagerScreen implements Component {
     }
 
     if (this.page === "overview") {
-      if (matchesKey(data, "left") || matchesKey(data, "right") || data === "[" || data === "]") {
-        const dir = matchesKey(data, "left") || data === "[" ? -1 : 1;
+      if (matchesKey(data, "left") || matchesKey(data, "right") || key === "[" || key === "]") {
+        const dir = matchesKey(data, "left") || key === "[" ? -1 : 1;
         if (this.selected === searchModes.length) this.state.cycleRecovery();
         else this.state.cycleRoutingOption(searchModes[this.selected], dir);
       } else if (this.keys.matches(data, "up") || this.keys.matches(data, "down")) {
@@ -405,11 +412,11 @@ export class ProviderManagerScreen implements Component {
     const activeField = fields[this.navigation.field];
     const draft = this.state.draftProviders[currentProvider.id];
 
-    if (data.toLowerCase() === "t" && !this.editor) {
+    if (lower === "t" && !this.editor) {
       this.triggerTest(currentProvider.id);
       return;
     }
-    if (currentProvider.driver === "anysearch" && data.toLowerCase() === "d") {
+    if (currentProvider.driver === "anysearch" && lower === "d") {
       this.openEditor({ scope: "provider", providerId: currentProvider.id, field: "dailyRequests" }, "Daily budget: ", String(draft?.limits?.dailyRequests ?? 1000));
       this.onChange();
       return;

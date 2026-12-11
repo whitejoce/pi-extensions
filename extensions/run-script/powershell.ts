@@ -67,9 +67,16 @@ $ast.FindAll({ param($a) $a -is [System.Management.Automation.Language.CommandAs
 }
 `;
 
+// Fast-path pre-filter only: any literal powershell(.exe) or wsl(.exe) AST target
+// still passes through the full PowerShell parser; stripping backticks catches
+// escaped literals such as `power`shell` without running pwsh on unrelated commands.
+const LEGACY_OR_WSL_CANDIDATE = /(?:powershell|wsl)/i;
+
 /** Validate literal legacy invocations and report direct WSL invocations for
  * client-tree execution; WSL brokers cannot use ordinary Job completion. */
 export async function assertNoLegacyInvocation(source: string, executable: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<boolean> {
+  signal?.throwIfAborted();
+  if (!LEGACY_OR_WSL_CANDIDATE.test(source.replaceAll("`", ""))) return false;
   const output = await inspectPowerShellAst(source, LEGACY_COMMAND_CHECK + "\nif ($legacy) { exit 1 }; $hasWsl = $ast.FindAll({ param($a) $a -is [System.Management.Automation.Language.CommandAst] -and $a.GetCommandName() -and (($a.GetCommandName() -split '[\\\\/]')[-1] -match '^wsl(\\.exe)?$') }, $true).Count -gt 0; if ($hasWsl) { [Console]::WriteLine('PI_DIRECT_WSL') }", executable, env, signal);
   return output.includes("PI_DIRECT_WSL");
 }

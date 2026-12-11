@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
-import { SessionManager, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { SessionManager, type ExtensionAPI, type ExtensionCommandContext, type UsageRecord } from "@earendil-works/pi-coding-agent";
 import summaryExtension from "../auto-summary.js";
 
 const cwd = await mkdtemp(join(tmpdir(), "pi-summary-document-"));
@@ -27,6 +27,7 @@ try {
       getSessionName: () => scenario.name,
       setSessionName: () => { throw new Error("existing session names must be preserved"); },
       appendEntry: (type: string, data: unknown) => session.appendCustomEntry(type, data),
+      appendUsage: (record: UsageRecord) => session.appendUsage(record.kind, record.provider, record.model, record.usage, record.note),
       registerCommand: (_name: string, command: { handler: typeof handler }) => { handler = command.handler; },
     } as unknown as ExtensionAPI);
     const ctx = {
@@ -60,8 +61,8 @@ try {
     assert.equal(await readFile(join(cwd, `${scenario.name}-v1.md`), "utf8"), markdown);
     assert.ok(notices.some(message => message.startsWith("已生成完整 Markdown 文档：")));
     assert.equal(notices.some(message => message.includes("超过生成输入预算")), scenario.name === "bounded-input");
-    const usage = session.getEntries().filter(entry => entry.type === "custom" && entry.customType === "extension-usage");
-    assert.equal(usage.length, 1, "record the auxiliary request exactly once");
+    const usage = session.getEntries().filter(entry => entry.type === "usage" && entry.kind === "auto-summary");
+    assert.equal(usage.length, 1, "record the auxiliary request exactly once as a native UsageEntry");
   }
 } finally { await rm(cwd, { recursive: true, force: true }); }
 console.log("summary documents use model output limits, preserve bounded context, and save with one usage record");

@@ -10,7 +10,7 @@
 | `powershell-bash` | 提供增强的 PowerShell 7 执行器、执行状态与 `/harness` 诊断。 |
 | `tps-status` | 在终端状态栏显示助手回复的生成速度。 |
 | `anim-compaction` | 压缩上下文时在编辑器顶边框（或上方 widget 回退）显示动画与统计，`/anim` 切换样式。 |
-| `notify-dot` | 用标题标记提示完成、出错或等待确认，支持焦点清除及 `/notifydiag` 诊断。 |
+| `notify-dot` | 用标题标记与 Windows Terminal OSC 9;4 提示完成、出错或等待确认，支持焦点清除及 `/notifydiag` 诊断。 |
 | `ai-rename` | `/n` 自动生成会话名称，或直接设置名称。 |
 | `permission-gate` | 拦截敏感文件访问，对危险命令请求确认，提权调用每次单独确认就绪。 |
 | `web-search` | 支持 DeepSeek / AnySearch / 可选 xAI (X Search) 与自定义 driver 实例；提供 `/websearch` 多页管理工作区、Auto/Fixed 路由、网页分页、能力发现及按需延迟暴露的 `x_search`。 |
@@ -24,7 +24,7 @@
 
 ## 安装与更新
 
-前置要求：Pi 1.7.0 或更新版本、Node.js、Git、PowerShell 7；`notify-dot` 的前台探测仅在 Windows Terminal 下生效。
+前置要求：Pi 1.8.0 或更新版本、Node.js、Git、PowerShell 7；`notify-dot` 的前台探测与 OSC 9;4 进度条仅在 Windows Terminal 下生效。
 
 首次安装，在终端执行：
 

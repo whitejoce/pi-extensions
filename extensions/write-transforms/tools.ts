@@ -5,11 +5,11 @@ import {
   type EditToolInput, type ReadOperations, type ReadToolInput, type WriteOperations,
   type TruncationResult,
 } from "@earendil-works/pi-coding-agent";
-import { FileAccess, encodeUtf8, resolveToolPath, uncertainWrite, type FileSnapshot } from "./files.js";
-import { planEdits } from "./matcher.js";
+import { FileAccess, encodeUtf8, resolveToolPath, uncertainWrite, type FileReadVersion } from "./files.js";
+import { detectLineEnding, planEdits } from "./matcher.js";
 import { ObservationStore, type LineRange, type ObservationToken } from "./observations.js";
 import { applyTransforms, TRANSFORMS, type WriteTransform } from "./transforms.js";
-import { generateDisplayDiff, normalizedEditResult, renderEditCall } from "./render.js";
+import { generateDisplayDiff, generatePlannedDisplayDiff, normalizedEditResult, renderEditCall } from "./render.js";
 
 export interface EnhancedToolOptions {
   store?: ObservationStore;
@@ -17,21 +17,26 @@ export interface EnhancedToolOptions {
   transforms?: readonly WriteTransform[];
 }
 
+function textLineCount(text: string): number {
+  return text === "" ? 0 : text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+}
+
 /** Derive source coverage using Pi's truncation, never its human-readable footer. */
 export function readCoverage(text: string, input: ReadToolInput, truncation?: TruncationResult): { total: number; range: LineRange } | undefined {
+  return coverageForLines(textLineCount(text), input, truncation);
+}
+
+function coverageForLines(total: number, input: ReadToolInput, truncation?: TruncationResult): { total: number; range: LineRange } | undefined {
   const offset = input.offset ?? 1;
   const limit = input.limit;
   if (!Number.isInteger(offset) || offset < 1 || (limit !== undefined && (!Number.isInteger(limit) || limit < 1))) return undefined;
-  if (text === "") return offset === 1 ? { total: 0, range: [1, 0] } : undefined;
-  const lines = text.split("\n");
-  const total = text.endsWith("\n") ? lines.length - 1 : lines.length;
+  if (total === 0) return offset === 1 ? { total: 0, range: [1, 0] } : undefined;
   const start = offset - 1;
   if (start >= total) return undefined;
-  const selectedLines = lines.slice(start, limit === undefined ? undefined : start + limit);
   if (truncation?.firstLineExceedsLimit) return undefined;
   // Non-truncated selections may end in real blank rows that truncateHead does
   // not count (it excludes a trailing synthetic empty row).
-  const shown = truncation?.truncated ? truncation.outputLines : Math.min(total - start, selectedLines.length);
+  const shown = truncation?.truncated ? truncation.outputLines : Math.min(total - start, limit ?? total);
   if (shown === 0) return undefined;
   return { total, range: [offset, Math.min(total, start + shown)] };
 }
@@ -55,7 +60,7 @@ export function createEnhancedTools(cwd: string, options: EnhancedToolOptions = 
       const epoch = store.epoch;
       active(epoch, signal);
       let image = false;
-      let captured: { snapshot: FileSnapshot; token: ObservationToken } | undefined;
+      let captured: { version: FileReadVersion; token: ObservationToken } | undefined;
       const operations: ReadOperations = {
         async access(path) {
           if (!await files.target(path)) throw new Error("File not found: " + path);
@@ -74,9 +79,17 @@ export function createEnhancedTools(cwd: string, options: EnhancedToolOptions = 
           if (image) return files.io.readFile(target.physical);
           const snapshot = await files.read(target);
           active(epoch, signal);
-          captured = { snapshot, token };
+          const totalLines = textLineCount(snapshot.text);
+          captured = { version: { hash: snapshot.hash, totalLines }, token };
           return snapshot.bytes;
         },
+      };
+      if (files.io.openRead) operations.createReadStream = async function* (path) {
+        const target = await files.target(path);
+        active(epoch, signal);
+        if (!target) throw new Error("File not found: " + path);
+        const token = store.token(target.key);
+        yield* files.stream(target, () => active(epoch, signal), version => { captured = { version, token }; });
       };
       const delegate = createReadToolDefinition(ctx?.cwd ?? cwd, { operations });
       const result = await delegate.execute(id, input, signal, onUpdate, ctx);
@@ -88,8 +101,8 @@ export function createEnhancedTools(cwd: string, options: EnhancedToolOptions = 
         return { ...result, content: [{ type: "text" as const, text: notice }], structuredContent: notice };
       }
       if (!result.isError && !image && captured && !result.content.some(item => item.type === "image")) {
-        const coverage = readCoverage(captured.snapshot.text, input, result.details?.truncation);
-        if (coverage) store.recordRead(captured.token, captured.snapshot.hash, coverage.total, coverage.range);
+        const coverage = coverageForLines(captured.version.totalLines, input, result.details?.truncation);
+        if (coverage) store.recordRead(captured.token, captured.version.hash, coverage.total, coverage.range);
       }
       return result;
     },
@@ -121,16 +134,17 @@ export function createEnhancedTools(cwd: string, options: EnhancedToolOptions = 
         if (!before) throw new Error("File not found: " + input.path + ". Use write to create a new file.");
         const observed = store.require(before.key, before.hash, input.path, false);
         const plan = planEdits(before.text, input.edits, input.path);
-        const intended = encodeUtf8(applyTransforms(path, plan.content, transforms));
+        const finalText = applyTransforms(path, plan.content, transforms);
+        const intended = encodeUtf8(finalText);
         if (intended.equals(before.bytes)) throw new Error("No changes made to " + input.path + ". Supply a content-changing edit.");
+        const diff = finalText === plan.content ? generatePlannedDisplayDiff(before.text, plan) : generateDisplayDiff(before.text, finalText);
+        const patch = generateUnifiedPatch(input.path, before.text, finalText);
         active(epoch, signal);
         store.invalidate(before.key, epoch);
         let committed = false;
         try {
           const after = await files.commit(path, before, intended, () => active(epoch, signal));
           committed = true;
-          const diff = generateDisplayDiff(before.text, after.text);
-          const patch = generateUnifiedPatch(input.path, before.text, after.text);
           active(epoch, signal);
           store.recordMutation(epoch, after.key, after.hash, observed.full);
           return {
@@ -161,15 +175,30 @@ export function createEnhancedTools(cwd: string, options: EnhancedToolOptions = 
       active(epoch, signal);
       let touchedKey: string | undefined;
       let committed = false;
+      let preservedBom = false;
+      let preservedCrlf = false;
       const operations: WriteOperations = {
         mkdir: (path) => files.io.mkdir(path),
         async writeFile(path, content) {
           active(epoch, signal);
           const before = await files.snapshot(path);
           active(epoch, signal);
-          if (before) store.require(before.key, before.hash, input.path, true,
-            before.text === "" ? 0 : before.text.split("\n").length - (before.text.endsWith("\n") ? 1 : 0));
-          const bytes = encodeUtf8(applyTransforms(path, content, transforms));
+          let normalized = content;
+          if (before) {
+            store.require(before.key, before.hash, input.path, true, textLineCount(before.text));
+            if (detectLineEnding(before.text) === "\r\n" && normalized.includes("\n")) {
+              const converted = normalized.replace(/\r\n/g, "\n").replace(/\n/g, "\r\n");
+              if (converted !== normalized) {
+                normalized = converted;
+                preservedCrlf = true;
+              }
+            }
+            if (before.text.startsWith("\uFEFF") && !normalized.startsWith("\uFEFF")) {
+              normalized = "\uFEFF" + normalized;
+              preservedBom = true;
+            }
+          }
+          const bytes = encodeUtf8(applyTransforms(path, normalized, transforms));
           touchedKey = before?.key ?? await files.newKey(path);
           active(epoch, signal);
           store.invalidate(touchedKey, epoch);
@@ -181,7 +210,15 @@ export function createEnhancedTools(cwd: string, options: EnhancedToolOptions = 
       };
       try {
         // The native factory owns the queue: operations must not acquire it again.
-        return await createWriteToolDefinition(ctx?.cwd ?? cwd, { operations }).execute(id, input, signal, onUpdate, ctx);
+        const result = await createWriteToolDefinition(ctx?.cwd ?? cwd, { operations }).execute(id, input, signal, onUpdate, ctx);
+        if (preservedBom || preservedCrlf) {
+          const note = ` (preserved existing ${[preservedBom && "UTF-8 BOM", preservedCrlf && "CRLF"].filter(Boolean).join(" and ")})`;
+          const content = result.content.map((part, idx) =>
+            idx === 0 && part.type === "text" ? { ...part, text: part.text + note } : part,
+          );
+          return { ...result, content };
+        }
+        return result;
       } catch (error) {
         if (touchedKey !== undefined) store.invalidate(touchedKey, epoch);
         if (committed) throw uncertainWrite(input.path, error);

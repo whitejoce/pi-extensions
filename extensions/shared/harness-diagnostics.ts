@@ -87,9 +87,7 @@ export function registerHarnessDiagnostics(pi: ExtensionAPI): void {
     const fallback = tool?.active
       ? ""
       : " If unavailable, save complex scripts with write, explicitly syntax-check them, and run by file path (do not inline).";
-    return {
-      systemPrompt: event.systemPrompt +
-        `\n\nHarness (this turn): run-script registered=${!!tool}, active=${tool?.active ?? false}, nested=${tool?.callable ?? false}.${fallback}`,
-    };
+    event.systemPromptOptions.sections.harness =
+      `Harness (this turn): run-script registered=${!!tool}, active=${tool?.active ?? false}, nested=${tool?.callable ?? false}.${fallback}`;
   });
 }

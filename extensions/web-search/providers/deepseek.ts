@@ -1,5 +1,6 @@
 import type { SearchAdapter } from "../provider.js";
 import { ApiError, fetchResult, validateUrl } from "../response.js";
+import { describeNetworkError } from "../transport.js";
 import type { SearchResult } from "../types.js";
 import { unescapeMd } from "../content.js";
 
@@ -61,5 +62,5 @@ export const deepseek = {
     };
     return new ApiError(status, friendly[status] ?? `${message} (HTTP ${status})`, requestId);
   },
-  networkError: error => new ApiError(504, `network error: ${(error as Error).message}`),
+  networkError: error => new ApiError(504, `network error: ${describeNetworkError(error)}`),
 } as const satisfies SearchAdapter;

@@ -4,10 +4,32 @@ import { assistantText, completeCommand } from "./model-call.js";
 
 const MAX_NAME_CHARS = 40;
 const MAX_OUTPUT_TOKENS = 64;
+/** Reasoning models (or relays ignoring thinking-off) can exhaust 64 tokens inside thinking. */
+const MAX_REASONING_OUTPUT_TOKENS = 1024;
 /** Topic digest caps: user inputs carry intent; assistant replies are noise. */
 const MAX_INPUT_CHARS = 200;
 const MAX_INPUTS = 30; // beyond this: first 15 + last 15, middle omitted
 const MAX_REPLY_CHARS = 600;
+
+/** Strip ANSI/VT escape sequences (OSC, DCS/APC/PM/SOS, CSI, 2-byte ESC) completely,
+ *  so payload characters like `]0;title` or `[31m` never survive into terminal titles. */
+const TERMINAL_ESCAPE_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[PX^_][\s\S]*?(?:\x1b\\|\x07)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]/g;
+const BIDI_CONTROL_RE = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const C0_C1_CONTROL_RE = /[\x00-\x1f\x7f-\x9f]/g;
+const FENCED_CODE_RE = /```[^\n]*\n[\s\S]*?(?:```|$)/g;
+const CODE_FENCE_LINE_RE = /^(?:```|~~~)/;
+
+const stripTerminalEscapes = (text: string): string => text.replace(TERMINAL_ESCAPE_RE, "");
+
+const preprocessDigestText = (text: string): string =>
+	stripTerminalEscapes(text)
+		.replace(FENCED_CODE_RE, " [代码] ")
+		.replace(BIDI_CONTROL_RE, "")
+		.replace(/\s+/g, " ")
+		.trim();
+
+const escapePromptTags = (text: string): string =>
+	text.replace(/<\/(用户输入|会话首次回复)>/g, "<\\/$1>");
 
 /** User intent across the branch, plus the opening assistant reply. */
 export interface TopicDigest {
@@ -42,7 +64,7 @@ export function buildTopicDigest(messages: unknown[]): TopicDigest {
 	let firstReply: string | undefined;
 	for (const message of messages) {
 		const m = message as { role?: unknown; content?: unknown };
-		const text = messageText(m?.content).replace(/\s+/g, " ").trim();
+		const text = preprocessDigestText(messageText(m?.content));
 		if (!text) continue;
 		if (m?.role === "user") userInputs.push(cap(text, MAX_INPUT_CHARS));
 		else if (m?.role === "assistant" && firstReply === undefined) {
@@ -59,9 +81,10 @@ export function buildTopicDigest(messages: unknown[]): TopicDigest {
 
 export function buildRenamePrompt(digest: TopicDigest): string {
 	const inputs = digest.userInputs
-		.map((text, index) => `${index + 1}. ${text}`)
+		.map((text, index) => `${index + 1}. ${escapePromptTags(text)}`)
 		.join("\n");
 	const omitted = digest.omittedInputs > 0 ? `（…中间省略 ${digest.omittedInputs} 条…）\n` : "";
+	const firstReply = digest.firstReply ? escapePromptTags(digest.firstReply) : "（无）";
 	return [
 		"你是会话命名器。根据 <用户输入>（按时间顺序的全部用户消息）和 <会话首次回复>（助手第一条文本回复）判断这个会话的主题，起一个简短的显示名（用于终端标签标题和会话列表）。",
 		"要求：",
@@ -77,18 +100,27 @@ export function buildRenamePrompt(digest: TopicDigest): string {
 		"</用户输入>",
 		"",
 		"<会话首次回复>",
-		digest.firstReply ?? "（无）",
+		firstReply,
 		"</会话首次回复>",
 	].join("\n");
 }
 
 /** Normalize a model answer (or an explicit /n argument) into a clean title. */
 export function cleanSessionName(raw: string): string | undefined {
-	const firstLine = raw.split(/\r?\n/).find((line) => line.trim().length > 0)?.trim() ?? "";
+	const sanitized = stripTerminalEscapes(raw);
+	const firstLine = sanitized
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.find((line) => line.length > 0 && !CODE_FENCE_LINE_RE.test(line)) ?? "";
 	let name = firstLine
+		.replace(C0_C1_CONTROL_RE, "")
+		.replace(BIDI_CONTROL_RE, "")
+		.replace(/^#+\s+/, "")
+		// Wrapping Markdown bold/italic emphasis (e.g. **Title** or __Title__).
+		.replace(/^\*{1,3}(.+?)\*{1,3}$/, "$1")
+		.replace(/^_{1,3}(.+?)_{1,3}$/, "$1")
 		// Surrounding quotes and code fences; internal punctuation survives.
-		.replace(/^[「『"'`“”]+|[」』"'`“”]+$/g, "")
-		.replace(/[\x00-\x1f\x7f]/g, "")
+		.replace(/^[「『"'`“”《》]+|[」』"'`“”《》]+$/g, "")
 		.replace(/\s+/g, " ")
 		// Slash-command tokens (e.g. a leaked "/n" invocation) never belong in a name.
 		.replace(/(^|\s)\/\S+/gu, "$1")
@@ -121,18 +153,30 @@ export function dropSlashCommandMessages(messages: unknown[]): unknown[] {
 
 /** Return a name only; callers decide whether and when to update the session. */
 export async function generateSessionName(
-	pi: Pick<ExtensionAPI, "appendEntry">,
+	pi: Pick<ExtensionAPI, "appendUsage">,
 	registry: Pick<ExtensionContext["modelRegistry"], "streamSimple">,
 	model: Model<any>,
 	digest: TopicDigest,
 	signal: AbortSignal,
 	source: string,
 ): Promise<string | undefined> {
-	const response = await completeCommand(pi, registry, model, buildRenamePrompt(digest),
-		Math.max(1, Math.min(MAX_OUTPUT_TOKENS, model.maxTokens ?? MAX_OUTPUT_TOKENS)), signal, source);
+	const isReasoning = model.reasoning === true;
+	const targetTokens = isReasoning ? MAX_REASONING_OUTPUT_TOKENS : MAX_OUTPUT_TOKENS;
+	const budget = Math.max(1, Math.min(targetTokens, model.maxTokens ?? targetTokens));
+	const alwaysReasoning = isReasoning && model.thinkingLevelMap?.off === null;
+	const response = await completeCommand(
+		pi, registry, model, buildRenamePrompt(digest), budget, signal, source,
+		alwaysReasoning ? { reasoning: "minimal" } : undefined,
+	);
 	if (signal.aborted || response.stopReason === "aborted") return undefined;
 	if (response.stopReason === "error") {
 		throw new Error(`模型生成失败：${response.errorMessage ?? "无错误详情"}`);
+	}
+	if (response.stopReason === "length") {
+		throw new Error("模型输出达到 token 上限，未能返回完整名字");
+	}
+	if (response.stopReason === "toolUse") {
+		throw new Error("模型返回了工具调用而非会话名字");
 	}
 	const name = cleanSessionName(assistantText(response));
 	if (!name) throw new Error("模型没有返回可用的名字");

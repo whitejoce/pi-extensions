@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
-import { SessionManager, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { initTheme, SessionManager, type ExtensionAPI, type ExtensionCommandContext, type UsageRecord } from "@earendil-works/pi-coding-agent";
 import renameExtension from "../ai-rename.js";
 import summaryExtension from "../auto-summary.js";
 
@@ -50,6 +50,7 @@ async function harness(initialName?: string) {
     getSessionName: () => name,
     setSessionName(value: string) { state.onName(); name = value; names.push(value); },
     appendEntry: (type: string, data: unknown) => session.appendCustomEntry(type, data),
+    appendUsage: (record: UsageRecord) => session.appendUsage(record.kind, record.provider, record.model, record.usage, record.note),
   } as unknown as ExtensionAPI;
   renameExtension(pi);
   summaryExtension(pi);
@@ -69,8 +70,8 @@ async function harness(initialName?: string) {
   return { cwd, ctx, state, pi, notices, names, calls,
     run: (args = "", command = "summary") => commands.get(command)!(args, ctx),
     emit: (event: string) => (events.get(event) ?? []).map(fn => fn({}, ctx)),
-    usage: () => session.getEntries().flatMap(entry => entry.type === "custom" && entry.customType === "extension-usage"
-      ? [entry.data as { source: string; outcome: string }] : []),
+    usage: () => session.getEntries().flatMap(entry => entry.type === "usage"
+      ? [{ source: entry.kind, outcome: entry.note ?? "stop" }] : []),
   };
 }
 
@@ -191,6 +192,65 @@ try {
   await mkdir(join(collision.cwd, "_CON-v1.md"));
   await collision.run();
   assert.equal(await readFile(join(collision.cwd, "_CON-v2.md"), "utf8"), reply);
+
+  // /n in TUI mode uses BorderedLoader so Esc cancels the in-flight request cleanly.
+  initTheme("dark", false);
+  const tuiRename = await harness();
+  let releaseTui!: (message: AssistantMessage) => void;
+  let tuiStarted!: () => void;
+  const tuiPending = new Promise<AssistantMessage>(resolve => { releaseTui = resolve; });
+  const tuiReady = new Promise<void>(resolve => { tuiStarted = resolve; });
+  tuiRename.state.next = async () => { tuiStarted(); return tuiPending; };
+  let loaderComponent: { handleInput(data: string): void; dispose?: () => void } | undefined;
+  (tuiRename.ctx as any).mode = "tui";
+  (tuiRename.ctx.ui as any).custom = async (render: (tui: any, theme: any, keys: any, done: (value: any) => void) => any) => {
+    let resolveDone!: (value: any) => void;
+    const donePromise = new Promise<any>(resolve => { resolveDone = resolve; });
+    const theme = { fg: (_slot: string, text: string) => text };
+    const component = render({ requestRender: () => {} }, theme, {}, resolveDone);
+    loaderComponent = component;
+    try {
+      return await donePromise;
+    } finally {
+      component.dispose?.();
+    }
+  };
+  const tuiRun = tuiRename.run("", "n");
+  await tuiReady;
+  assert.ok(loaderComponent, "TUI /n opens BorderedLoader");
+  loaderComponent.handleInput("\x1b");
+  assert.equal(tuiRename.calls[0].signal.aborted, true);
+  await Promise.resolve();
+  assert.ok(tuiRename.emit("session_before_switch").some(result => (result as { cancel?: boolean })?.cancel),
+    "Esc keeps navigation blocked until the billed request settles");
+  releaseTui(response("partial", "aborted"));
+  await tuiRun;
+  assert.deepEqual(tuiRename.names, [], "Esc-cancelled /n must not rename the session");
+  assert.equal(tuiRename.usage().at(-1)?.outcome, "aborted", "Esc retains billed partial usage");
+  assert.ok(tuiRename.notices.some(text => text.includes("已取消")));
+
+  // Reasoning models receive a 1024-token naming budget (and minimal reasoning if always-on)
+  // to avoid thinking starvation; stopReason=length or toolUse is rejected cleanly.
+  const reasoningCase = await harness();
+  (reasoningCase.ctx.model as any) = {
+    ...model, reasoning: true, thinkingLevelMap: { off: null, minimal: "minimal" },
+  };
+  (reasoningCase.ctx.modelRegistry as any).find = () => reasoningCase.ctx.model;
+  (reasoningCase.ctx.modelRegistry as any).streamSimple = (_selected: Model<any>, context: any, options: any) => {
+    reasoningCase.calls.push({ prompt: context.messages[0].content[0].text, ...options });
+    return { result: () => reasoningCase.state.next(reasoningCase.calls.length - 1, options.signal) };
+  };
+  await reasoningCase.run("", "n");
+  assert.equal(reasoningCase.calls[0].maxTokens, 1024, "reasoning model gets 1024 naming budget");
+  assert.equal((reasoningCase.calls[0] as any).reasoning, "minimal", "always-reasoning model requests minimal effort");
+
+  for (const badStop of ["length", "toolUse"] as const) {
+    const bad = await harness();
+    bad.state.next = async () => response("截断名", badStop);
+    await bad.run("", "n");
+    assert.deepEqual(bad.names, [], `${badStop} must not rename the session`);
+    assert.ok(bad.notices.some(text => text.includes("失败")));
+  }
 } finally {
   await rm(root, { recursive: true, force: true });
 }

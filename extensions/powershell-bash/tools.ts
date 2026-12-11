@@ -1,9 +1,18 @@
 import { Type } from "typebox";
-import { createBashToolDefinition, createPowerShellToolDefinition, DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, type ExtensionAPI, type AgentToolResult } from "@earendil-works/pi-coding-agent";
+import { createBashToolDefinition, createPowerShellToolDefinition, truncateTail, type ExtensionAPI, type AgentToolResult } from "@earendil-works/pi-coding-agent";
 import { createPowerShellOperations } from "./operations.js";
 import { executionSchema, compactExecutionText, type ExecutionState } from "../run-script/execution.js";
 import type { ExecOutcome } from "../run-script/process.js";
 import { executionObserver } from "../shared/harness-diagnostics.js";
+
+export function shellFailureOutput(outcome: Pick<ExecOutcome, "output" | "tailDropped" | "exitCode" | "logPath" | "logWarning">, fallback: string, elapsedMs: number) {
+  const retained = truncateTail(outcome.output);
+  const truncated = outcome.tailDropped || retained.truncated;
+  return { output: retained.content || fallback, truncated, exit_code: outcome.exitCode,
+    ...(truncated && outcome.logPath ? { full_output_path: outcome.logPath } : {}),
+    ...(truncated && !outcome.logPath && outcome.logWarning ? { full_output_error: outcome.logWarning } : {}),
+    wall_time_seconds: elapsedMs / 1000 };
+}
 
 export function observedShell(cwd: string, name: "bash" | "powershell", pi: ExtensionAPI) {
   const factory = name === "bash" ? createBashToolDefinition : createPowerShellToolDefinition;
@@ -45,11 +54,14 @@ export function observedShell(cwd: string, name: "bash" | "powershell", pi: Exte
         // Keep Pi cancellation semantics; the terminal state is already in the session audit.
         if (signal?.aborted || !state || !outcome) throw error;
         const text = error instanceof Error ? error.message : String(error);
-        const truncated = outcome.tailDropped || outcome.totalBytes > DEFAULT_MAX_BYTES || outcome.totalLines > DEFAULT_MAX_LINES;
-        return withState({ content: [{ type: "text" as const, text }], details: {}, isError: true,
-          structuredContent: { output: text, truncated, exit_code: outcome.exitCode,
-            ...(truncated && outcome.logPath ? { full_output_path: outcome.logPath } : {}),
-            wall_time_seconds: state.elapsedMs / 1000 } });
+        const structuredContent = shellFailureOutput(outcome, text, state.elapsedMs);
+        // Pi includes its retained output in timeout and missing-exit-code errors.
+        // Other execution errors may contain only the exception message.
+        const visible = structuredContent.output !== text && !outcome.timedOut && outcome.execution.status === "failed"
+          ? structuredContent.output + "\n\n" + text : text;
+        return withState({ content: [{ type: "text" as const, text: visible }],
+          details: structuredContent.full_output_error ? { fullOutputError: structuredContent.full_output_error } : {},
+          isError: true, structuredContent });
       }
     },
   };

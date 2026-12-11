@@ -13,7 +13,16 @@ const LIVE_STALE_MS = 1500;
 // A batch delivered in a few milliseconds is not a useful sustained-speed sample.
 const MIN_SAMPLE_MS = 250;
 
-type Phase = "等待输出" | "思考中" | "生成中";
+export const TPS_STATUS = {
+  waiting: "TPS · 等待输出",
+  thinking: "TPS · 思考中",
+  generating: "TPS · 生成中",
+  incomplete: "TPS · 计时不全",
+  shortSample: "TPS · 短样本",
+  unavailable: "TPS —",
+} as const;
+
+type Phase = typeof TPS_STATUS.waiting | typeof TPS_STATUS.thinking | typeof TPS_STATUS.generating;
 
 /** Inspect the current event synchronously; partial is shared, not a snapshot.
  * Only toolcall_start may use its block's name/args. A later empty tool delta
@@ -46,7 +55,7 @@ export default function tpsStatus(pi: ExtensionAPI) {
   let maxOutput = 0;
   let liveText: string | undefined;
   let published: string | undefined | null = null;
-  let phase: Phase = "等待输出";
+  let phase: Phase = TPS_STATUS.waiting;
   let sawThinkingDelta = false;
   let redactedThinking = false;
   let active = false;
@@ -62,7 +71,7 @@ export default function tpsStatus(pi: ExtensionAPI) {
     lastPushAt = lastUsageAt = -Infinity;
     maxOutput = 0;
     liveText = undefined;
-    phase = "等待输出";
+    phase = TPS_STATUS.waiting;
     sawThinkingDelta = redactedThinking = active = false;
   }
 
@@ -70,7 +79,7 @@ export default function tpsStatus(pi: ExtensionAPI) {
     if (ctx.mode !== "tui" || event.message.role !== "assistant") return;
     reset();
     active = true;
-    publish(ctx, `TPS · ${phase}`);
+    publish(ctx, phase);
   });
 
   pi.on("message_update", (event, ctx) => {
@@ -81,11 +90,11 @@ export default function tpsStatus(pi: ExtensionAPI) {
     if (delta.type === "thinking_start" || delta.type === "thinking_delta" || delta.type === "thinking_end") {
       const block = delta.partial.content[delta.contentIndex];
       if (block?.type === "thinking" && block.redacted) redactedThinking = true;
-      if (delta.type !== "thinking_end") phase = "思考中";
+      if (delta.type !== "thinking_end") phase = TPS_STATUS.thinking;
       if (delta.type === "thinking_delta" && delta.delta.length > 0) sawThinkingDelta = true;
     } else if (delta.type === "text_start" || delta.type === "toolcall_start" ||
       ((delta.type === "text_delta" || delta.type === "toolcall_delta") && delta.delta.length > 0)) {
-      phase = "生成中";
+      phase = TPS_STATUS.generating;
     }
     if (firstTokenAt === undefined && isTokenEvent(delta)) firstTokenAt = now;
 
@@ -109,7 +118,7 @@ export default function tpsStatus(pi: ExtensionAPI) {
     }
     // Never recalculate with an unchanged count and a growing denominator.
     // Fresh provisional values may remain until another event detects staleness.
-    publish(ctx, incompleteTiming ? "TPS · 计时不全" : liveText ?? `TPS · ${phase}`);
+    publish(ctx, incompleteTiming ? TPS_STATUS.incomplete : liveText ?? phase);
   });
 
   pi.on("message_end", (event, ctx) => {
@@ -123,12 +132,12 @@ export default function tpsStatus(pi: ExtensionAPI) {
     const completed = message.stopReason === "stop" || message.stopReason === "length" || message.stopReason === "toolUse";
     let text: string | undefined;
     if (completed) {
-      if (incompleteTiming) text = "TPS · 计时不全";
-      else if (!Number.isFinite(tokens) || tokens < 0 || decodeMs === undefined || decodeMs < 0) text = "TPS —";
-      else if (decodeMs < MIN_SAMPLE_MS) text = "TPS · 短样本";
+      if (incompleteTiming) text = TPS_STATUS.incomplete;
+      else if (!Number.isFinite(tokens) || tokens <= 0 || decodeMs === undefined || decodeMs < 0) text = TPS_STATUS.unavailable;
+      else if (decodeMs < MIN_SAMPLE_MS) text = TPS_STATUS.shortSample;
       else {
         const tps = tokens / (decodeMs / 1000);
-        text = Number.isFinite(tps) ? formatTps(tps, false) : "TPS —";
+        text = Number.isFinite(tps) ? formatTps(tps, false) : TPS_STATUS.unavailable;
       }
     }
     reset();

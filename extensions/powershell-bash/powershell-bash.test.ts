@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import shellFactory from "../powershell-bash.js";
 import permissionFactory from "../permission-gate.js";
-import { createPowerShellOperations } from "./operations.js";
+import { createPowerShellOperations, withNonInteractiveEnv } from "./operations.js";
+import { shellFailureOutput } from "./tools.js";
 import { validateToolArguments } from "@earendil-works/pi-ai";
 
 const tools = new Map<string, any>();
@@ -20,6 +21,24 @@ for (const timeout of [0, -1, Infinity, NaN, 2_147_484]) {
 const cancelled = new AbortController();
 cancelled.abort();
 await assert.rejects(() => ops.exec("'never-run'", process.cwd(), { signal: cancelled.signal, onData() {} }), /aborted/);
+
+const lostLog = shellFailureOutput({
+  output: "retained tail", tailDropped: true, exitCode: null, logWarning: "disk unavailable",
+}, "timeout", 4_000);
+assert.equal(lostLog.output, "retained tail");
+assert.equal(lostLog.truncated, true);
+assert.equal(lostLog.full_output_error, "disk unavailable");
+assert.equal(lostLog.full_output_path, undefined);
+
+// Non-interactive defaults inject prompt/pager blockers without overwriting caller env (case-insensitive on win32).
+const mergedEnv = withNonInteractiveEnv({ gcm_interactive: "always", CUSTOM_KEY: "keep" });
+assert.equal(mergedEnv.CUSTOM_KEY, "keep");
+assert.equal(mergedEnv.GIT_TERMINAL_PROMPT, "0");
+assert.equal(mergedEnv.PIP_NO_INPUT, "1");
+if (process.platform === "win32") {
+  assert.equal(mergedEnv.gcm_interactive, "always");
+  assert.equal(mergedEnv.GCM_INTERACTIVE, undefined, "Windows case-insensitive lookup prevents duplicate env keys");
+}
 
 // Headless policy tests never execute the denied commands and exercise both Pi tool names.
 const handlers = new Map<string, (...args: any[]) => any>();
@@ -45,11 +64,13 @@ try {
     assert.match(output.content[0].text, /中文/);
     assert.match(output.content[0].text, /Core/);
     assert.equal(output.structuredContent.execution.status, "exited");
+    assert.equal(output.structuredContent.execution.outputLogPath, undefined, "small routine shell runs do not allocate temp logs");
     assert.match(output.content.at(-1).text, /^exit 0 · /);
     assert.doesNotMatch(output.content.at(-1).text, /owner PID|started|Cleanup|Output log|Elevated/);
     validateToolArguments({ name: "result", description: "native result", parameters: tool.outputSchema },
       { type: "toolCall", id: "result", name: "result", arguments: output.structuredContent });
     await assert.rejects(() => tool.execute("legacy", { command: "if ($false) { powershell.exe -NoProfile }" }), /blocked/);
+    await assert.rejects(() => tool.execute("legacy-backtick", { command: "if ($false) { power`shell.exe -NoProfile }" }), /blocked/);
     const failure = await tool.execute("failfast", { command: "Write-Error 'expected-failure'; Write-Output 'must-not-run'" });
     assert.equal(failure.isError, true, "Pi reports the nonzero exit as an error result");
     assert.match(failure.content[0].text, /expected-failure/);
@@ -82,6 +103,7 @@ try {
     assert.equal(timeout.structuredContent.execution.cleanup.result, "owner_exited");
     assert.match(timeout.content.at(-1).text, /partial changes/);
     assert.ok(timeout.structuredContent.execution.outputLogPath);
+    assert.match(timeout.structuredContent.output, /timeout-ready/);
     validateToolArguments({ name: "result", description: "native error result", parameters: tool.outputSchema },
       { type: "toolCall", id: "result", name: "result", arguments: timeout.structuredContent });
   }

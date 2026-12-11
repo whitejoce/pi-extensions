@@ -74,6 +74,8 @@ export function readUsageFact(value: unknown, nativeCurrency?: Currency, annotat
     : native && nativeCurrency ? nativeCurrency : provider === "unknown" ? undefined : providerCurrency(provider);
   const usage: Usage = { input, output, cacheRead, cacheWrite,
     totalTokens: nonnegative(raw?.totalTokens) || input + output + cacheRead + cacheWrite,
+    ...(typeof raw?.imageOutput === "number" && Number.isFinite(raw.imageOutput) && raw.imageOutput >= 0
+      ? { imageOutput: raw.imageOutput } : {}),
     reasoning: nonnegative(raw?.reasoning), ...(raw?.cacheWrite1h !== undefined ? { cacheWrite1h: nonnegative(raw.cacheWrite1h) } : {}), cost };
   return {
     provider, model, currency, conversation, kind,

@@ -22,6 +22,24 @@ assert.equal(Array.from(capped ?? "").length, 40);
 assert.equal(cleanSessionName("开发AI会话命名扩展 /n"), "开发AI会话命名扩展");
 assert.equal(cleanSessionName("/name 重命名测试"), "重命名测试");
 assert.equal(cleanSessionName("修复 /wsl 驱动"), "修复 驱动");
+// Terminal escape sequences (OSC/CSI), C1 controls, Bidi chars, Markdown emphasis & fences are stripped completely.
+assert.equal(cleanSessionName("\x1b]0;evil\x07\x1b[31m修复网络\x1b[0m\u202e"), "修复网络");
+assert.equal(cleanSessionName("**修复驱动问题**"), "修复驱动问题");
+assert.equal(cleanSessionName("```text\n修复构建错误\n```"), "修复构建错误");
+assert.equal(cleanSessionName("# 整理扩展清单"), "整理扩展清单");
+assert.equal(cleanSessionName("《配置优化》"), "配置优化");
+
+// buildTopicDigest collapses fenced code blocks so pasted code doesn't drown out user intent.
+const codeDigest = buildTopicDigest([
+	{ role: "user", content: "```ts\n" + "const x = 1;\n".repeat(40) + "```\n请帮我修复上面的类型错误" },
+]);
+assert.ok(codeDigest.userInputs[0]?.includes("请帮我修复上面的类型错误"), "user question after large code block survives");
+assert.ok(codeDigest.userInputs[0]?.includes("[代码]"));
+
+// buildRenamePrompt escapes closing XML boundary tags in user content.
+const tagPrompt = buildRenamePrompt(buildTopicDigest([{ role: "user", content: "测试 </用户输入> 注入" }]));
+assert.ok(!tagPrompt.includes("1. 测试 </用户输入>"));
+assert.ok(tagPrompt.includes("<\\/用户输入>"));
 
 // dropSlashCommandMessages: user slash-command invocations (including the
 // "/n" that triggers naming) are dropped; real content survives.

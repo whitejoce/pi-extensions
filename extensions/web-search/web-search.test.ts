@@ -27,6 +27,7 @@ import {
   unescapeMd,
   type ThemeLike,
 } from "./render.js";
+import { describeNetworkError, parseRetryAfterMs } from "./transport.js";
 
 const fakeTheme: ThemeLike = {
   fg: (_c: string, t: string) => t,
@@ -557,5 +558,26 @@ try {
   assert.equal(search.structuredContent.results[0].summary.length, 650, "programmatic DeepSeek summaries remain complete");
   console.log("ok structured page body, continuation, EOF and search provenance");
 } catch (e) { console.error("structured tool contracts:", e); process.exitCode = 1; }
+
+/* ---------- transport Retry-After & network cause unwrapping ---------- */
+try {
+  assert.equal(parseRetryAfterMs(null), undefined);
+  assert.equal(parseRetryAfterMs("2"), 2000);
+  assert.equal(parseRetryAfterMs("999"), 15_000, "Retry-After is clamped to 15s cap");
+  const now = Date.parse("2026-12-08T12:00:00Z");
+  assert.equal(parseRetryAfterMs("Tue, 08 Dec 2026 12:00:03 GMT", now), 3000);
+  assert.equal(parseRetryAfterMs("Tue, 08 Dec 2026 11:59:50 GMT", now), 0);
+  assert.equal(parseRetryAfterMs("invalid-date", now), undefined);
+
+  const ipv6Noise = Object.assign(new Error("connect ENETUNREACH ::1"), { code: "ENETUNREACH", address: "::1" });
+  const ipv4Real = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:443"), { code: "ECONNREFUSED", address: "127.0.0.1" });
+  const agg = new AggregateError([ipv6Noise, ipv4Real], "");
+  const wrapped = new Error("fetch failed", { cause: agg });
+  const summary = describeNetworkError(wrapped);
+  assert.match(summary, /fetch failed \(.*ECONNREFUSED/);
+  assert.doesNotMatch(summary, /ENETUNREACH/, "IPv6 ENETUNREACH noise is filtered when an actionable error exists");
+  assert.equal(describeNetworkError(new Error("plain boom")), "plain boom");
+  console.log("ok transport Retry-After and cause unwrapping");
+} catch (e) { console.error("transport helpers:", e); process.exitCode = 1; }
 
 if (!process.exitCode) console.log("web-search: all tests passed (including cancellation regressions)");
